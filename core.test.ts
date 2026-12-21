@@ -525,3 +525,42 @@ test("атомарный отказ второй выписки", async () => {
   });
   assert.deepEqual(await load(), original);
 });
+test("ИП, частичная зарплата и компенсации", () => {
+  const p = row("period", { required: 1000000, tax: 2000000 });
+  const a = salary(
+    [
+      tx("Доход", 200000),
+      tx("Премия", 30000),
+      tx("Доход ИП", 250000),
+      tx("Расход ИП", -50000),
+      tx("Чужие", 40000),
+      tx("Топливо +", 30000),
+      tx("Заём", 100000),
+    ].map((t) => ({ ...t, period: p.id })),
+    p,
+  );
+  assert.deepEqual(
+    [a.business, a.net, a.target],
+    [20000000, 40000000, 4000000],
+  );
+});
+test("Перерасход топлива после активации и позднее пополнение", () => {
+  const a = [
+    card,
+    tx("Начальный", 1200),
+    tx("Заправка", -100),
+    row("car", { fund: fund.id }),
+    fund,
+  ];
+  const p = activate(
+    a,
+    row("period", { end: add(card.date, 10), fuelReserve: 10000 }),
+  );
+  let z = budget([...a, tx("Заправка", -130)], card.date, p);
+  assert.deepEqual(
+    [z.free, z.used, z.left, z.week],
+    [97000, 3000, 7000, 67000],
+  );
+  z = budget([...a, tx("Топливо +", 50, { fund: fund.id })], card.date, p);
+  assert.deepEqual([z.fuel, z.free], [5000, 105000]);
+});

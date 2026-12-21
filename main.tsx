@@ -409,9 +409,14 @@ function App() {
     if (k === "tx") {
       if (
         active &&
-        ["Доход", "Премия", "Амортизация +", "Топливо +"].includes(
-          String(r.type),
-        ) &&
+        [
+          "Доход",
+          "Премия",
+          "Доход ИП",
+          "Расход ИП",
+          "Амортизация +",
+          "Топливо +",
+        ].includes(String(r.type)) &&
         !r.period
       )
         r.period = active.id;
@@ -473,7 +478,7 @@ function App() {
         !(await approve("Подтвердить снятие из фонда?"))
       )
         return;
-      if (r.k === "period" && r.includeFuel) {
+      if (r.k === "period" && r.includeFuel && !exists?.includeFuel) {
         const now = snapshot(rs, day);
         r.fuelReserve = sum(
           cars,
@@ -485,6 +490,7 @@ function App() {
               now.funds.find((f) => f.id === c.fund)?.amount || 0,
             ).topup,
         );
+        r.fuelSeen = now.tx.map((t) => t.id).join(",");
         r.fuelBaseline = sum(
           rs.filter(
             (t) =>
@@ -504,7 +510,7 @@ function App() {
           ))
         )
           return;
-      } else if (r.k === "period") r.fuelReserve = 0;
+      } else if (r.k === "period" && !r.includeFuel) r.fuelReserve = 0;
       if (r.k === "period" && !exists) {
         check(!active, "Сначала закройте текущий период");
         if (
@@ -777,7 +783,8 @@ function App() {
             <p>
               <Info size={18} /> Укажите только не удержанные суммы. Для
               свободного остатка заведите соответствующие платежи.
-              Дополнительные расходы не должны повторять фонды и календарь.
+              Дополнительные расходы не должны повторять фонды и календарь. Для
+              нового расчёта топлива отключите план, сохраните и включите снова.
             </p>
           )}
           {k === "account" && (
@@ -2131,12 +2138,14 @@ function App() {
                     <details>
                       <summary>Состав расчёта</summary>
                       <p>
-                        Доход и премии за вычетом ещё не удержанных сумм.
-                        Компенсации не входят в базу накоплений.
+                        Зарплата и премии плюс доход ИП за вычетом расходов ИП и
+                        ещё не удержанных сумм. Учитываются только операции
+                        этого периода. Компенсации не входят в базу накоплений.
                       </p>
                       {journal(b.tx.filter((t) => t.period === p.id))}
                     </details>
                     {metric("Компенсации", fmt(a.auto))}
+                    {metric("ИП после расходов", fmt(a.business))}
                     {metric("Чистый, предварительно", fmt(a.net))}
                     {metric("Рекомендовано", fmt(a.target))}
                     {metric(

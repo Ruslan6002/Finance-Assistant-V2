@@ -7,18 +7,41 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
   const b = snapshot(rs, date);
   const n = Math.max(1, days(date, String(p.end)));
   const included = new Set(String(p.seen || "").split(","));
-  const actual = b.tx.filter(
-    (t) =>
-      t.date >= p.date &&
-      !included.has(t.id) &&
-      !t.bill &&
-      !t.fund &&
-      !(p.fuelReserve && t.type === "Заправка"),
+  const baseline = new Set(String(p.fuelSeen || p.seen || "").split(","));
+  const fuelFunds = new Set(
+    of(rs, "car")
+      .map((c) => c.fund)
+      .filter(Boolean),
   );
-  const used = sum(
-    actual.filter((t) => t.date === date),
-    spent,
+  const topups = sum(
+    b.tx.filter(
+      (t) =>
+        t.date >= p.date &&
+        !baseline.has(t.id) &&
+        t.type === "Топливо +" &&
+        fuelFunds.has(t.fund),
+    ),
   );
+  let fuel = Math.max(0, Number(p.fuelReserve || 0) - topups);
+  const actual = b.tx
+    .filter(
+      (t) => t.date >= p.date && !included.has(t.id) && !t.bill && !t.fund,
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+  let used = 0,
+    total = 0,
+    observations = 0;
+  for (const t of actual) {
+    let cost = spent(t);
+    if (t.type === "Заправка" && p.fuelReserve && !baseline.has(t.id)) {
+      const covered = Math.min(cost, fuel);
+      fuel -= covered;
+      cost -= covered;
+    }
+    if (cost > 0) observations++;
+    total = safe(total + cost);
+    if (t.date === date) used = safe(used + cost);
+  }
   const next = snapshot(rowsForForecast(rs, date), add(date, n - 1));
   const upcoming = Math.max(0, b.free - next.free);
   const confirmed = sum(
@@ -31,27 +54,12 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
         !rs.find((a) => a.id === t.account)?.lock,
     ),
   );
-  const fuel = Math.max(
-    0,
-    Number(p.fuelReserve || 0) -
-      Math.max(
-        0,
-        sum(
-          b.tx.filter(
-            (t) => t.type === "Заправка" && t.date >= p.date && !t.fund,
-          ),
-          spent,
-        ) - Number(p.fuelBaseline || 0),
-      ),
-  );
   const free = safe(b.free - price - Number(p.future || 0) - upcoming - fuel);
   const start = Math.floor(safe(free + used + price) / n);
   const left = safe(start - used - price);
   const daily = Math.floor(free / n);
   const elapsed = Math.max(1, days(p.date, date) + 1);
-  const pace = actual.some((t) => spent(t) > 0)
-    ? Math.round(sum(actual, spent) / elapsed)
-    : null;
+  const pace = observations ? Math.round(total / elapsed) : null;
   const forecast = pace === null ? null : safe(free - pace * (n - 1));
   return {
     fuel,
@@ -61,7 +69,7 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
     confidence:
       pace === null
         ? "Нет истории"
-        : elapsed < 7 || actual.length < 5
+        : elapsed < 7 || observations < 5
           ? "Мало наблюдений"
           : "По истории периода",
     optimistic:
@@ -73,7 +81,7 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
     start,
     left,
     daily,
-    week: safe(daily * Math.min(n, 7)),
+    week: n <= 7 ? free : safe(start * 7 - used - price),
     pace,
     forecast,
     free,

@@ -7,7 +7,12 @@ export function salary(rs: Row[], p: Row) {
   const gross = sum(
     tx.filter((t) => ["Доход", "Премия"].includes(String(t.type))),
   );
-  const net = safe(gross - Number(p.required || 0) - Number(p.tax || 0));
+  const business = sum(
+    tx.filter((t) => t.type === "Доход ИП" || t.type === "Расход ИП"),
+  );
+  const net = safe(
+    safe(gross + business) - Number(p.required || 0) - Number(p.tax || 0),
+  );
   const target = pct(Math.max(0, net), Number(p.rate ?? 10));
   const reserved = sum(
     of(rs, "allocation").filter(
@@ -25,6 +30,7 @@ export function salary(rs: Row[], p: Row) {
   );
   return {
     gross,
+    business,
     net,
     target,
     reserved,
