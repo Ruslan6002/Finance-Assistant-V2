@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+<defs>
+<linearGradient id="sky" x1=".1" y1="0" x2=".78" y2="1"><stop stop-color="#186266"/><stop offset=".56" stop-color="#0c3d47"/><stop offset="1" stop-color="#06212f"/></linearGradient>
+<linearGradient id="snow" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#ffffec"/><stop offset="1" stop-color="#bdeee3"/></linearGradient>
+<linearGradient id="ice" x1=".35" y1=".1" x2=".4" y2="1"><stop stop-color="#79c8bb"/><stop offset="1" stop-color="#168386"/></linearGradient>
+<linearGradient id="light" x1=".2" y1=".1" x2=".8" y2="1"><stop stop-color="#fff1af"/><stop offset="1" stop-color="#eea147"/></linearGradient>
+</defs>
+<rect width="128" height="128" rx="30" fill="url(#sky)"/>
+<rect x="1.5" y="1.5" width="125" height="125" rx="29" stroke="#c0fff6" stroke-opacity=".23" fill="none"/>
+<circle cx="86" cy="41" r="17" fill="url(#light)"/>
+<path fill="url(#ice)" d="M14 90L51 31Q54 26 57 31L79 66L88 55Q90 52 93 56L115 90L87 82L64 89L42 86Z"/>
+<path fill="url(#snow)" d="M14 90L51 31Q54 26 57 31L65 44L54 39L47 62L39 60L36 74ZM57 83L88 55Q90 52 93 56L98 64L91 61L84 75L80 71L71 83Z"/>
+<path d="M17 97C43 72 67 101 111 85C79 115 47 88 17 97Z" fill="url(#light)"/>
+</svg>

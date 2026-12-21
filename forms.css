@@ -1,0 +1,386 @@
+.sheet[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  max-height: 92dvh;
+  --pad: 24px;
+  width: min(94%, 590px);
+  border-radius: 26px;
+  box-shadow: 0 24px 90px #00182655;
+}
+.sheet::backdrop {
+  background: #081e2e99;
+  backdrop-filter: blur(9px);
+}
+.sheetTop {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 22px var(--pad);
+  background:
+    linear-gradient(95deg, #092334 10%, #082339cc 50%, #08233926),
+    url("/mountain.webp") center 48% / cover;
+  color: white;
+}
+.sheetTop .badge {
+  width: 46px;
+  height: 46px;
+  box-shadow:
+    inset 0 1px 2px #ffffff59,
+    0 3px 10px #00192847;
+}
+.sheetTop small {
+  color: #d5ecea;
+  font-weight: 600;
+  font-size: 13px;
+}
+.sheetTop h2 {
+  height: auto;
+  margin: 2px 0 0;
+  font-size: 23px;
+}
+.sheetTop button {
+  margin-left: auto;
+  width: 44px;
+  padding: 0;
+  border-radius: 50%;
+  flex: none;
+  color: white;
+  background: #06213073;
+  border: 1px solid #ffffff50;
+  backdrop-filter: blur(8px);
+}
+.sheetBody {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--pad);
+  scroll-padding: 20px;
+}
+.sheetBody input,
+.sheetBody select,
+.payday input,
+.payday select {
+  font-size: 16px;
+  min-height: 49px;
+  border-radius: 14px;
+  padding-inline: 13px;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.sheetBody :is(input, select):focus-visible,
+.payday :is(input, select):focus-visible {
+  outline: none;
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px var(--mint);
+}
+.record,
+.payday {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 17px 14px;
+}
+.record label,
+.record input:not([type="checkbox"]),
+.record select,
+.payday label {
+  margin: 0;
+}
+.record label {
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  gap: 7px;
+}
+.record .full,
+.record p,
+.payday > button,
+.payday > label:nth-child(3) {
+  grid-column: 1/-1;
+}
+.caption {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--text);
+  font-weight: 660;
+  font-size: 14px;
+}
+.caption i {
+  font-style: normal;
+  color: var(--green);
+  margin-left: -3px;
+}
+.caption svg,
+.sheetBody label svg,
+.payday label svg,
+.statement h3 svg {
+  color: var(--green);
+  flex: none;
+  vertical-align: middle;
+}
+.record .toggle {
+  align-items: center;
+  flex-direction: row;
+  justify-content: space-between;
+  cursor: pointer;
+  min-height: 48px;
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 9px;
+}
+.toggle input[type="checkbox"] {
+  appearance: none;
+  width: 46px;
+  height: 28px;
+  min-height: 28px;
+  background: var(--muted);
+  border: 0;
+  border-radius: 22px;
+  padding: 3px;
+  margin: 0;
+  cursor: pointer;
+  flex: none;
+}
+.toggle input:before {
+  content: "";
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 2px 4px #0002;
+}
+.toggle input:checked {
+  background: #098574;
+}
+.toggle input:checked:before {
+  transform: translateX(18px);
+}
+.sheetBody > p,
+.record p {
+  display: block;
+  margin: 0;
+  background: var(--mint);
+  color: var(--ink);
+  padding: 14px;
+  border-radius: 15px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.record p svg {
+  vertical-align: middle;
+  margin-right: 5px;
+}
+.record [name="amount"] {
+  font-weight: 750;
+  color: var(--green);
+  font-size: 19px;
+}
+.categoryPicker > button {
+  justify-content: space-between;
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  margin-top: 7px;
+  min-height: 49px;
+}
+.categoryPicker section {
+  margin: 10px 0 0;
+  padding: 12px;
+  box-shadow: none;
+  border-radius: 16px;
+}
+.categoryPicker section button {
+  display: inline-flex;
+  margin: 3px;
+  background: var(--mint);
+  font-size: 13px;
+}
+.categoryPicker small {
+  margin: 6px;
+}
+.sheetActions,
+.decision {
+  display: flex;
+  flex: none;
+  gap: 10px;
+}
+.sheetActions {
+  border-top: 1px solid var(--edge);
+  padding: 16px var(--pad);
+  box-shadow: 0 -5px 18px #07192906;
+}
+.sheetActions button,
+.decision button {
+  margin: 0;
+  flex: 1;
+  min-height: 50px;
+  background: var(--bg);
+  color: var(--text);
+}
+.sheetActions .primary,
+.decision .primary {
+  background: linear-gradient(115deg, #103c46, #106859);
+  color: white;
+  flex: 1.55;
+  box-shadow: 0 4px 10px #06394b1a;
+}
+.dark .sheetActions .primary,
+.dark .decision .primary {
+  background: #98e4d2;
+  color: #103139;
+}
+.sheetBody > button,
+.sheetBody > form:not(.record) > button {
+  background: var(--mint);
+  margin-top: 12px;
+  width: 100%;
+}
+.sheetBody > button.danger,
+.dark .sheetBody > button.danger {
+  background: color-mix(in srgb, var(--danger) 9%, var(--card));
+  color: var(--danger);
+}
+.sheetBody > .record ~ form,
+.sheetBody > details {
+  margin: 16px 0 0;
+  padding: 14px;
+  box-shadow: none;
+  border-radius: 18px;
+}
+.sheetBody > details summary {
+  padding: 0;
+}
+.statement .sheetBody > section {
+  margin: 0 0 16px;
+  padding: 16px;
+  border-radius: 18px;
+}
+.statement h3 {
+  margin-top: 0;
+}
+.sheet.mini {
+  width: min(92%, 438px);
+  margin: auto;
+}
+.mini .question {
+  white-space: pre-line;
+  color: var(--text);
+  font-size: 16px;
+  margin: 0 0 16px;
+  max-height: 36dvh;
+  overflow: auto;
+}
+.mini .decision {
+  margin-top: 18px;
+}
+.sheet.danger {
+  color: var(--text);
+}
+.sheet.danger .primary {
+  background: #b13e44;
+  color: white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sheet[open] {
+    animation: enterSheet 0.18s ease-out;
+  }
+  @keyframes enterSheet {
+    from {
+      opacity: 0.2;
+      transform: translateY(14px);
+    }
+  }
+}
+@media (max-width: 600px) {
+  .sheet[open] {
+    --pad: 17px;
+  }
+  .sheet[open]:not(.mini) {
+    width: 100%;
+    max-width: 100%;
+    border-radius: 24px 24px 0 0;
+    margin: auto 0 0;
+    max-height: 94dvh;
+  }
+  .sheetTop {
+    padding-block: 16px;
+    gap: 11px;
+  }
+  .sheetTop h2 {
+    font-size: 20px;
+  }
+  .sheetTop .badge {
+    width: 40px;
+    height: 40px;
+  }
+  .sheetActions {
+    padding-block: 12px calc(12px + env(safe-area-inset-bottom));
+  }
+  .record {
+    gap: 14px 10px;
+  }
+  .caption {
+    font-size: 13px;
+    gap: 5px;
+  }
+  .sheetBody input,
+  .sheetBody select {
+    padding-inline: 9px;
+  }
+  .record label:has([type="date"]):not(:has([name="date"])),
+  .record label:has([name="type"]),
+  .record label:has([name="amount"]) {
+    grid-column: 1/-1;
+  }
+  .record input[type="date"],
+  .record input[type="time"] {
+    width: 100%;
+    min-width: 0;
+  }
+  .decision button {
+    padding: 8px;
+    font-size: 14px;
+  }
+  .payday {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 370px) {
+  .record {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-height: 520px) {
+  .sheetTop {
+    padding-block: 8px;
+  }
+  .sheetActions {
+    padding-block: 8px;
+  }
+  .sheetTop small {
+    display: none;
+  }
+}
+
+.sheetTop.plain {
+  background: linear-gradient(110deg, #0a2532, #174846);
+}
+.sheetTop.vector {
+  background:
+    linear-gradient(90deg, #092334, #08233944),
+    url("/range.svg") center / cover;
+}
+.sheetBody input::placeholder {
+  color: var(--muted);
+  opacity: 0.9;
+}
+.sheetBody input[type="checkbox"]:not(.toggle input) {
+  min-height: 22px;
+  padding: 0;
+}
+.record:has([name="hold"]) label:has([name="hold"]) {
+  grid-column: 1/-1;
+}

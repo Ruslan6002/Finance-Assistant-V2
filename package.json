@@ -1,0 +1,41 @@
+{
+  "name": "finance-assistant",
+  "version": "1.0.0-rc.4",
+  "description": "",
+  "scripts": {
+    "test": "node --test core.test.ts",
+    "build": "tsc && vite build && node sw.mjs",
+    "lint": "prettier --check *.ts *.tsx *.css",
+    "typecheck": "tsc",
+    "preview": "vite preview",
+    "browser": "playwright test",
+    "dev": "vite"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
+    "idb": "^8.0.4",
+    "lucide-react": "^1.94.0",
+    "papaparse": "^5.7.2",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "read-excel-file": "^9.3.31",
+    "write-excel-file": "^4.1.21"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/papaparse": "^5.5.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "fake-indexeddb": "^6.2.9",
+    "pdf-lib": "^1.17.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  },
+  "private": true
+}

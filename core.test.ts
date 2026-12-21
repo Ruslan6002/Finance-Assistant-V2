@@ -1,0 +1,527 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+test("spec", () => assert.match(readFileSync("SPEC.md", "utf8"), /## 18/));
+import { row, cash, pct, of, sum, add, type Row } from "./domain.ts";
+import "fake-indexeddb/auto";
+import { write, empty, load } from "./store.ts";
+test("money", () => {
+  assert.equal(cash("−2 345,09"), -234509);
+  assert.equal(pct(5, 10), 1);
+  assert.throws(() => cash(Infinity));
+});
+test("atomic", async () => {
+  const s = await write(empty(), [row("a")], "a");
+  await assert.rejects(write(empty(), [], "stale"));
+  await assert.rejects(write(s, [row("a", { amount: NaN })], "bad"));
+  assert.deepEqual(await load(), s);
+});
+import { ledger, validate } from "./ledger.ts";
+const card = row("account"),
+  dep = row("account", { lock: 1 }),
+  tx = (type: string, amount: number, x: Partial<Row> = {}) =>
+    row("tx", { account: card.id, type, amount: amount * 100, ...x });
+const base = [
+  card,
+  dep,
+  tx("Начальный", 200000),
+  tx("Перевод", -50000, { to: dep.id }),
+];
+test("1,2", () => {
+  validate(base);
+  const b = ledger(base);
+  assert.deepEqual([b.assets, b.earned, b.expenses], [20000000, 0, 0]);
+  assert.equal(ledger([...base, tx("Чужие", 100000)]).liquid, 15000000);
+});
+import { parse, merge, preview } from "./import.ts";
+test("5,6,11", () => {
+  const s = parse(
+    [
+      ["Дата", "Сумма"],
+      [card.date, "-30"],
+      [card.date, "-30"],
+    ],
+    "a",
+  );
+  s.account = card.id;
+  const a = merge(s, base);
+  assert.equal(merge(s, a).length, base.length + 3);
+  const manual = tx("Заправка", -30, { km: 10 });
+  const b = { ...s, hash: "b", data: s.data.slice(1, 2) };
+  assert.throws(() => merge(b, [manual]));
+  b.choices["b-0"] = manual.id;
+  assert.equal(of(merge(b, [manual]), "tx").length, 1);
+  assert.equal(preview(b, [manual]).matches.length, 1);
+});
+import { pairs, link } from "./rules.ts";
+test("pair", () => {
+  const a = [...base, tx("Расход", -50), tx("Неясно", 50, { account: dep.id })];
+  const [t, u] = pairs(a)[0];
+  assert.equal(ledger(link(a, t, u)).expenses, 0);
+});
+import { salary, snapshot } from "./funds.ts";
+const fund = row("fund", { account: dep.id }),
+  allocation = row("allocation", { fund: fund.id, amount: 5000000 }),
+  period = row("period", { fund: fund.id });
+const snap = (a: Row[]) => snapshot(a, card.date);
+test("3,4,13", () => {
+  assert.equal(
+    salary([tx("Доход", 400000, { period: period.id })], period).target,
+    4000000,
+  );
+  assert.equal(snap([...base, fund, allocation]).free, 15000000);
+  const a = snap([
+    card,
+    tx("Начальный", 200000),
+    { ...fund, account: "" },
+    allocation,
+    tx("ТО", -20000, { fund: fund.id }),
+  ]);
+  assert.equal(a.free, 15000000);
+  assert.equal(a.funds[0].amount, 3000000);
+});
+import { activate, budget } from "./budget.ts";
+test("9", () => {
+  const a = [card, tx("Начальный", 110), tx("Расход", -10)];
+  const p = activate(a, { ...period, end: add(card.date, 10) });
+  const b = budget([...a, tx("Расход", -3)], card.date, p);
+  assert.deepEqual([b.start, b.left, b.free], [1000, 700, 9700]);
+});
+import { assess } from "./tax.ts";
+test("10,12", () => {
+  const p = row("profile", { rate: 8, fund: fund.id });
+  const b = assess(p, p.date, "1000000", "0", p.date);
+  p.rate = 12;
+  const a = snap([
+    p,
+    dep,
+    fund,
+    b,
+    tx("Начальный", 100000, { account: dep.id }),
+    { ...allocation, amount: 10000000 },
+  ]);
+  assert.deepEqual([a.bills, a.capital, a.free], [8000000, 2000000, 0]);
+});
+import { fuel, report } from "./auto.ts";
+test("7,8,partial", () => {
+  const f = (km: number, liters: number, full = 1) =>
+    tx("Заправка", -liters * 259, { km, liters, full, car: "a" });
+  const a = f(100000, 50),
+    b = f(100350, 49);
+  assert.equal(fuel([a], "a").rate, null);
+  assert.equal(fuel([a, b], "a").rate, 14);
+  assert.equal(fuel([a, f(100100, 20, 0), f(100350, 29)], "a").rate, 14);
+  assert.deepEqual(
+    report(row("report", { km: 2000, rate: 10, price: 259 }), 14, 25900),
+    { compensation: 5180000, cost: 7252000, gap: 2072000 },
+  );
+});
+import { months } from "./analytics.ts";
+test("12 months", () => {
+  let a = [card, dep, fund];
+  for (let i = 1; i <= 12; i++) {
+    const date = "2025-" + String(i).padStart(2, "0") + "-01";
+    a.push(
+      tx("Доход", 400000, { date }),
+      tx("Перевод", -40000, { date, to: dep.id }),
+      row("allocation", { amount: 4000000, date, fund: fund.id }),
+      row("bill", { date, amount: 500000 }),
+      ...Array.from({ length: 30 }, () => tx("Расход", -1000, { date })),
+    );
+    const s = parse(
+      [
+        ["Дата", "Сумма"],
+        [date, "-200"],
+      ],
+      "month" + i,
+    );
+    s.account = card.id;
+    a = merge(s, merge(s, a));
+  }
+  const b = snapshot(a, "2025-12-31");
+  assert.deepEqual(
+    [b.assets, b.earned, b.expenses, b.bills, b.funds[0].amount, b.free],
+    [443760000, 480000000, 36240000, 6000000, 48000000, 389760000],
+  );
+  assert.equal(months(a, "2025-12-31").length, 12);
+});
+import { pack, restore, clean } from "./backup.ts";
+test("14", async () => {
+  const a = { ...empty(), rows: base };
+  const f = await pack(a);
+  assert.deepEqual(await restore(f), a);
+  await assert.rejects(
+    restore(new Blob([(await f.text()).replace("20000000", "30000000")])),
+  );
+  assert.equal(clean("=A1"), "'=A1");
+});
+import { closePlan, split } from "./planning.ts";
+import { advance } from "./budget.ts";
+import { verify } from "./schema.ts";
+test("15 partial compensation and rollover", () => {
+  const p = { ...period, rate: 10, end: add(card.date, 4) },
+    t = tx("Доход", 250000, { period: p.id });
+  const a = split(
+    [card, dep, p, t, tx("Доход", 200000, { period: p.id }), fund],
+    t,
+    5000000,
+    "Топливо +",
+    "",
+  );
+  verify(a);
+  const b = salary(a, p);
+  assert.deepEqual([b.auto, b.target, b.moved], [5000000, 4000000, 0]);
+  const end = closePlan(a, p, card.date, new Map([[fund.id, 10]]));
+  assert.equal(snap(end).funds[0].amount, 4500000);
+  assert.equal(
+    budget(a, card.date, { ...p, end: add(card.date, 6) }).daily,
+    7500000,
+  );
+  assert.equal(advance(row("bill", { date: "2024-01-31" })).date, "2024-02-29");
+});
+test("held, unknown, refund, negative, debt", () => {
+  const a = snap([
+    { ...card, hold: 10000 },
+    tx("Неясно", 1000),
+    tx("Расход", -300),
+    tx("Возврат покупки", 100),
+    tx("Заём", 200),
+  ]);
+  assert.deepEqual([a.free, a.expenses, a.capital], [-10000, 20000, -20000]);
+});
+test("one payment, release", () => {
+  const bill = row("bill", { start: card.date, amount: 800 });
+  const p = tx("Обязательный", -8, { bill: bill.id });
+  assert.equal(snap([...base, bill]).free, snap([...base, bill, p]).free);
+  assert.throws(() => verify([...base, bill, p, { ...p, id: "x" }]));
+});
+test("weighted intervals", () => {
+  const items = [100, 200, 500].map((km, i) =>
+    tx("Заправка", -100, { km, liters: [20, 10, 60][i], car: "c", full: 1 }),
+  );
+  assert.equal(fuel(items, "c").rate, 17.5);
+});
+test("reconciliation and ID", () => {
+  const s = parse(
+    [
+      ["Kaspi"],
+      ["Opening 500"],
+      ["Closing 390"],
+      ["date", "amount", "fee", "bankId"],
+      [card.date, "-100", "10", "123"],
+    ],
+    "h",
+  );
+  s.account = card.id;
+  assert.equal(preview(s, base).diff, 0);
+  const a = merge(s, base);
+  verify(a);
+  assert.equal(preview({ ...s, hash: "z" }, a).matches[0].choice, "skip");
+});
+test("year with repairs, taxes, late salaries, restore", async () => {
+  let a = [
+    card,
+    dep,
+    fund,
+    row("car", { id: "auto" }),
+    row("profile", {
+      id: "old",
+      date: "2025-01-01",
+      rate: 5,
+      end: "2025-06-30",
+    }),
+    row("profile", { id: "new", date: "2025-07-01", rate: 6 }),
+  ];
+  for (let i = 1; i <= 12; i++) {
+    const date = "2025-" + String(i).padStart(2, "0") + "-01";
+    const bill = assess(a[i <= 6 ? 4 : 5], date, "100000", "0", date);
+    a.push(
+      bill,
+      tx("Доход", 300000, { date: add(date, i % 3) }),
+      tx("Перевод", -30000, { to: dep.id, date }),
+      row("allocation", { amount: 3000000, date, fund: fund.id }),
+      ...Array.from({ length: 25 }, (_, d) =>
+        tx("Расход", -1500, { date: add(date, d) }),
+      ),
+    );
+    if (i < 12)
+      a.push(tx("Налог", -bill.amount / 100, { date, bill: bill.id }));
+    if (i % 3 === 0)
+      a.push(
+        tx("ТО", -10000, {
+          date,
+          km: i * 1000,
+          car: "auto",
+          fund: fund.id,
+          account: dep.id,
+        }),
+      );
+    const s = parse(
+      [
+        ["date", "amount"],
+        [date, "-500"],
+      ],
+      "year" + i,
+    );
+    s.account = card.id;
+    a = merge(s, merge(s, a));
+    a = (await restore(await pack({ ...empty(), rows: a }))).rows;
+  }
+  const b = snapshot(a, "2025-12-31");
+  assert.deepEqual(
+    [
+      b.earned,
+      b.expenses,
+      b.assets,
+      b.bills,
+      b.free,
+      b.funds[0].amount,
+      ...b.balances.map((t) => t.book),
+    ].map((x) => x / 100),
+    [3600000, 556000, 3044000, 6000, 2718000, 320000, 2724000, 320000],
+  );
+});
+
+import { reconcile } from "./import.ts";
+test("old history preserves anchor", () => {
+  const statement = (
+    date: string,
+    opening: string,
+    closing: string,
+    amount: string,
+  ) => {
+    const s = parse(
+      [
+        ["date", "amount"],
+        [date, amount],
+      ],
+      date,
+    );
+    return { ...s, opening, closing, account: card.id };
+  };
+  const a = merge(statement("2025-02-01", "1000", "950", "-50"), [card]);
+  const b = merge(statement("2025-01-01", "1200", "1000", "-200"), a);
+  assert.equal(snap(b).assets, 95000);
+  for (const s of of(b, "statement")) assert.equal(reconcile(b, s), 0);
+  assert.throws(() =>
+    merge(statement("2025-01-01", "1300", "1000", "-200"), a),
+  );
+});
+import { migrate } from "./store.ts";
+import { openDB } from "idb";
+test("migrate and reopen", async () => {
+  const old = await openDB("sandbox-fin", 1, {
+    upgrade(d) {
+      d.createObjectStore("journal");
+    },
+  });
+  await old.put("journal", base, "now");
+  old.close();
+  assert.deepEqual((await load(true)).rows, base);
+  assert.throws(() => migrate([null]));
+});
+test("bank markers", () => {
+  for (const bank of ["Halyk", "Freedom", "Kaspi"]) {
+    const s = parse(
+      [
+        [bank + " Депозит"],
+        ["Счёт **43"],
+        ["Дата", "Сумма", "Описание"],
+        ["15.01.2026", "250", "Проценты"],
+      ],
+      bank,
+    );
+    assert.equal(s.name, bank + " **43");
+    const a = merge(s, []);
+    verify(a);
+    assert.equal(of(a, "account")[0].type, "Депозит");
+    assert.equal(of(a, "tx")[0].type, "Проценты");
+  }
+});
+import { debtState, expand, history } from "./calendar.ts";
+test("частичные оплаты не повторяют долг", () => {
+  const loan = tx("Заём", 1000),
+    bill = row("bill", { loan: loan.id, start: card.date, amount: 100000 });
+  const a = [
+    card,
+    loan,
+    bill,
+    tx("Погашение", -400, { loan: loan.id, bill: bill.id }),
+  ];
+  verify(a);
+  const b = snap(a);
+  assert.deepEqual(
+    [b.free, b.capital, b.bills, debtState(a, loan).balance],
+    [0, 0, 60000, 60000],
+  );
+  assert.throws(() =>
+    verify([...a, tx("Погашение", -601, { loan: loan.id, bill: bill.id })]),
+  );
+});
+test("состояние в пути, история блокировок", () => {
+  const a = tx("Расход", -40),
+    c = tx("Неясно", 40, { account: dep.id, date: add(card.date, 1) });
+  const list = link([card, dep, tx("Начальный", 100), a, c], a, c);
+  assert.deepEqual(
+    [snap(list).assets, snap(list).transit, snap(list).balances[1].book],
+    [10000, 4000, 0],
+  );
+  assert.equal(snapshot(list, c.date).balances[1].book, 4000);
+  const old = history(card, { ...card, hold: 800 }, c.date);
+  assert.equal(snap([old]).liquid, 0);
+  assert.equal(snapshot([old], c.date).liquid, -800);
+});
+test("график с концом месяца без повторов", () => {
+  const b = row("bill", {
+    date: "2024-01-31",
+    start: "2024-01-29",
+    repeat: "Ежемесячно",
+    amount: 100,
+  });
+  const a = expand([b], "2024-03-31");
+  assert.deepEqual(
+    a.map((t) => t.date),
+    ["2024-02-29", "2024-03-31"],
+  );
+  assert.equal(a[0].start, "2024-02-27");
+  assert.equal(expand([b, ...a], "2024-03-31").length, 0);
+});
+import { bankMoney, limitXlsx } from "./formats.ts";
+test("разные колонки, время, знак и валюта", () => {
+  assert.equal(bankMoney("(1.200,15)"), -120015);
+  const s = parse(
+    [
+      ["Начало периода 01.01.2026"],
+      ["Конец периода 31.01.2026"],
+      ["Дата операции", "Дебет", "Кредит", "Валюта"],
+      ["02.01.2026 13:40", "15", "", "KZT"],
+      ["2026-01-04", "", "125", "KZT"],
+    ],
+    "separate",
+  );
+  const p = preview(s, []);
+  assert.deepEqual(
+    [p.batch.date, p.batch.end, p.rows[0].time, sum(p.rows)],
+    ["2026-01-01", "2026-01-31", "13:40", 11000],
+  );
+  s.data[1][3] = "USD";
+  assert.throws(() => preview(s, []));
+  assert.throws(() => limitXlsx(new ArrayBuffer(64)));
+});
+import { taxSeries, taxBase } from "./tax.ts";
+import { consumption, fuelPlan, reconcileReport } from "./vehicle.ts";
+test("налоговые периоды и статус компенсаций", () => {
+  const p = row("profile", {
+    date: "2026-01-01",
+    end: "2026-02-28",
+    repeat: "Ежемесячно",
+    rate: 10,
+  });
+  const a = taxSeries([], p, p.date, "2026-01-31", "10000", "1000", 5);
+  assert.deepEqual(
+    a.map((t) => [t.date, t.amount]),
+    [
+      ["2026-01-31", 90000],
+      ["2026-02-28", 90000],
+    ],
+  );
+  assert.throws(() => taxSeries(a, p, p.date, p.date, "100", "0", 1));
+  const t = [tx("Доход ИП", 30), tx("Топливо +", 50)];
+  assert.equal(taxBase(t, card.date, card.date, false), 3000);
+  assert.equal(taxBase(t, card.date, card.date, true), 8000);
+});
+test("топливо между месяцами и компенсация", () => {
+  const c = row("car", { work: 100, personal: 100 }),
+    r = row("report", { car: c.id, paid: 600 });
+  const a = [
+    tx("Заправка", -100, {
+      date: "2026-01-30",
+      km: 100,
+      liters: 10,
+      full: 1,
+      car: c.id,
+    }),
+    tx("Заправка", -2000, {
+      date: "2026-02-03",
+      km: 300,
+      liters: 20,
+      full: 1,
+      car: c.id,
+    }),
+    tx("Топливо +", 400, { report: r.id, date: "2026-02-02" }),
+  ];
+  const z = fuelPlan(a, c, "2026-02-04", 40000);
+  assert.equal(z.topup, 160000);
+  assert.deepEqual(
+    consumption(z.f).map(([m, x]) => [m, x.cost, x.purchases]),
+    [
+      ["2026-02", 100000, 200000],
+      ["2026-01", 100000, 10000],
+    ],
+  );
+  assert.equal(reconcileReport(a, r, "2026-02-04").missing, 20000);
+});
+import { compare, runway, diagnose } from "./insights.ts";
+test("чужая сумма на исключённом счёте не блокирует личную карту", () => {
+  const a = [card, dep, tx("Доход", 120), tx("Чужие", 80, { account: dep.id })];
+  assert.equal(snap(a).free, 12000);
+  assert.equal(snap(a).capital, 12000);
+  assert.equal(runway(a, card.date, 15000).deficit, 3000);
+});
+test("расходы за одинаковое число дней", () => {
+  const a = [
+    tx("Расход", -500, { date: "2026-02-05" }),
+    tx("Расход", -250, { date: "2026-01-05" }),
+    tx("Расход", -500, { date: "2026-01-06" }),
+  ];
+  assert.equal(compare(a, "2026-02-05")[0].diff, 25000);
+  assert.ok(diagnose([card, ...a], "2026-02-05").length);
+});
+test("бюджет топлива не вычитается дважды", () => {
+  const p = row("period", { fuelReserve: 10000, end: add(card.date, 10) });
+  const a = [card, tx("Доход", 1000), tx("Заправка", -30)];
+  const b = budget(a, card.date, p);
+  assert.deepEqual([b.fuel, b.free, b.used], [7000, 90000, 0]);
+});
+test("план учитывает календарь и приход один раз", () => {
+  const p = row("period", { end: add(card.date, 10), expected: 5000 });
+  const due = row("bill", {
+    start: add(card.date, 3),
+    date: add(card.date, 4),
+    amount: 10000,
+  });
+  const a = [
+    card,
+    tx("Доход", 1000),
+    tx("Доход", 300, { date: add(card.date, 6) }),
+    due,
+    tx("Расход", -10),
+  ];
+  const b = budget(a, card.date, p);
+  assert.deepEqual(
+    [b.free, b.upcoming, b.confirmed, b.forecast, b.optimistic],
+    [89000, 10000, 30000, 80000, 115000],
+  );
+  assert.equal(
+    budget([...a, tx("Обязательный", -100, { bill: due.id })], card.date, p)
+      .free,
+    89000,
+  );
+});
+test("атомарный отказ второй выписки", async () => {
+  const original = await load();
+  const a = parse(
+    [
+      ["date", "amount"],
+      [card.date, "-30"],
+    ],
+    "one",
+  );
+  a.account = card.id;
+  const broken = { ...a, hash: "two", data: [[card.date, "NaN"]] };
+  await assert.rejects(async () => {
+    const rows = merge(broken, merge(a, [card]));
+    await write(original, rows, "import");
+  });
+  assert.deepEqual(await load(), original);
+});

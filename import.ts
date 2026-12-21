@@ -1,0 +1,314 @@
+import { cash, check, dateOK, of, row, sum, type Row } from "./domain.ts";
+import { detect, signs } from "./banks.ts";
+import { aliases, bankMoney, signedValue } from "./formats.ts";
+import { history as track } from "./calendar.ts";
+import { move } from "./ledger.ts";
+export const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+export const fields = {
+  date: "Дата",
+  amount: "Сумма",
+  name: "Описание",
+  party: "Контрагент",
+  bankId: "ID",
+  time: "Время",
+  fee: "Комиссия",
+  end: "Конец",
+  km: "Км",
+  rate: "Норма",
+  price: "Цена",
+  accrued: "Начислено",
+  paid: "Получено",
+  wear: "Амортизация",
+  received: "Амортизация получена",
+  debit: "Списание",
+  credit: "Зачисление",
+  currency: "Валюта",
+  direction: "Направление",
+};
+export const localDate = (s: string) =>
+  s.trim().replace(/^(\d\d)\.(\d\d)\.(\d{4})$/, "$3-$2-$1");
+export function parse(lines: string[][], hash: string, report = false) {
+  const i = lines.findIndex((l) =>
+    l.some((c) =>
+      /^(дата|date|дата операции|дата платежа|transaction date)$/i.test(
+        c.trim(),
+      ),
+    ),
+  );
+  const meta = lines
+    .slice(0, Math.max(0, i))
+    .map((l) => l.join(" "))
+    .join("\n");
+  const { bank, kind } = detect(meta);
+  const val = (re: string) =>
+    meta.match(new RegExp("(?:" + re + ")[ :]+([^\\n]+)", "i"))?.[1].trim() ||
+    "";
+  const header = lines[Math.max(i, 0)].map((c) => c.trim());
+  const data = lines
+    .slice(Math.max(i, 0) + 1)
+    .filter((l) => l.join("").trim() && l.join() != header.join());
+  check(
+    data.length && data.length <= 5000,
+    "Нет строк или больше 5000. Используйте CSV с заголовком",
+  );
+  const map: Record<string, number> = {};
+  for (const [k, v] of Object.entries(fields))
+    map[k] = header.findIndex((h) =>
+      [norm(v), norm(k), ...(aliases[k] || [])].includes(norm(h)),
+    );
+  return {
+    from: localDate(val("Начало периода|Period start")),
+    until: localDate(val("Конец периода|Period end")),
+    kind,
+    header,
+    data,
+    map,
+    hash,
+    report,
+    account: "",
+    name: [bank, val("Сч[её]т|Account")].filter(Boolean).join(" "),
+    opening: val("Начальный остаток|Opening"),
+    closing: val("Конечный остаток|Closing"),
+    hold: val("Блокировки|Hold"),
+    choices: {} as Record<string, string>,
+  };
+}
+export type Sheet = ReturnType<typeof parse>;
+export function preview(s: Sheet, rs: Row[]) {
+  const account = s.account || s.hash + "a";
+  const batch = row("statement", {
+    id: s.hash,
+    name: s.name,
+    hash: s.hash,
+    ...(s.report ? { car: account } : { account }),
+    opening: s.opening,
+    closing: s.closing,
+    hold: s.hold,
+  });
+  const rows = s.data.flatMap((l, i) => {
+    const get = (k: string) => l[s.map[k]]?.trim() || "";
+    const [rawDate, time] = get("date").split(/[T ]/);
+    const date = localDate(rawDate);
+    check(dateOK(date), "Дата, строка " + (i + 1));
+    const id = s.hash + "-" + i;
+    if (s.report) {
+      const r = row("report", {
+        date,
+        id,
+        end: localDate(get("end")),
+        car: account,
+        batch: s.hash,
+      });
+      for (const k of [
+        "km",
+        "rate",
+        "price",
+        "accrued",
+        "paid",
+        "wear",
+        "received",
+      ])
+        r[k] = get(k).replace(",", ".");
+      check(
+        dateOK(String(r.end)) && r.end >= date && r.km !== "" && +r.km >= 0,
+        "Проверьте период и км",
+      );
+      return [r];
+    }
+    const amount = signedValue(get);
+    check(amount, "Нулевая сумма в строке " + (i + 1));
+    const r = row("tx", {
+      date,
+      id,
+      name: get("name"),
+      time: get("time") || time || "",
+      party: get("party"),
+      bankId: get("bankId"),
+      amount,
+      account,
+      batch: s.hash,
+      type: amount < 0 ? "Расход" : "Неясно",
+    });
+    const signal = signs[norm(r.name)];
+    if (typeof signal === "string" && amount < 0 === (signal === "Комиссия"))
+      r.type = signal;
+    const fee = bankMoney(get("fee") || 0);
+    return fee
+      ? [
+          r,
+          row("tx", {
+            date,
+            id: id + "f",
+            amount: -Math.abs(fee),
+            type: "Комиссия",
+            account,
+            batch: s.hash,
+            name: "Комиссия",
+          }),
+        ]
+      : [r];
+  });
+  const dates = rows.map((r) => r.date).sort();
+  batch.date = s.from || dates[0];
+  batch.end = s.until || dates.at(-1)!;
+  check(
+    dateOK(batch.date) &&
+      dateOK(String(batch.end)) &&
+      batch.date <= dates[0] &&
+      batch.end >= dates.at(-1)!,
+    "Даты строк вне периода",
+  );
+  const diff =
+    s.opening && s.closing
+      ? bankMoney(s.opening) + sum(rows) - bankMoney(s.closing)
+      : null;
+  if (diff !== null) batch.diff = diff;
+  const matches = rows.map((r) => {
+    const candidates = rs.filter(
+      (t) =>
+        r.k === t.k &&
+        (s.report
+          ? t.car === r.car && t.date === r.date && r.end === t.end
+          : (t.account === account && r.bankId && r.bankId === t.bankId) ||
+            ((t.to === account ? t.arrival || t.date : t.date) === r.date &&
+              (move(t, account) === r.amount ||
+                (t.account === account && t.original === r.amount)))),
+    );
+    const score = (t: Row) =>
+      Number(norm(t.name) === norm(r.name)) +
+      Number(t.time === r.time) +
+      Number(t.party === r.party);
+    candidates.sort((a, b) => score(b) - score(a));
+    const exact =
+      candidates.find(
+        (t) =>
+          t.to === account &&
+          r.bankId &&
+          r.bankId === t.arrivalId &&
+          -t.amount === r.amount,
+      ) ||
+      candidates.find(
+        (t) =>
+          t.account === account &&
+          r.bankId &&
+          t.bankId === r.bankId &&
+          r.amount === (t.original || t.amount) &&
+          r.date === t.date,
+      );
+    return {
+      r,
+      candidates,
+      choice:
+        s.choices[r.id] ?? (exact ? "skip" : candidates.length ? "" : "add"),
+    };
+  });
+  return { batch, rows, diff, matches };
+}
+export function merge(s: Sheet, rs: Row[]) {
+  if (rs.some((r) => r.hash === s.hash)) return rs;
+  const { matches, batch } = preview(s, rs);
+  const account = String(batch.account);
+  let result = [...rs, batch];
+  if (!s.account) {
+    check(!s.report && s.name.trim(), "Выберите счёт или авто");
+    result.push(
+      row("account", {
+        id: s.hash + "a",
+        name: s.name,
+        type: s.kind,
+        lock: s.kind === "Депозит" ? 1 : 0,
+      }),
+    );
+  }
+  const used = new Set();
+  for (const { r, choice } of matches) {
+    check(choice, "Решите совпадения");
+    if (choice === "add") result.push(r);
+    else if (choice !== "skip") {
+      check(!used.has(choice), "Повторная привязка");
+      used.add(choice);
+      const target = rs.find((t) => t.id === choice);
+      check(
+        target &&
+          (s.report ||
+            move(target, account) === r.amount ||
+            target.original === r.amount),
+        "Несовпадение сумм",
+      );
+      result = result.map((t) =>
+        t.id === choice
+          ? {
+              ...t,
+              batch: r.batch,
+              bankId:
+                t.account === account
+                  ? r.bankId || t.bankId || ""
+                  : t.bankId || "",
+              arrivalId:
+                t.to === account
+                  ? r.bankId || t.arrivalId || ""
+                  : t.arrivalId || "",
+              bankText: r.name,
+            }
+          : t,
+      );
+    }
+  }
+  if (!s.report) {
+    const history = of(rs, "tx").filter((t) => move(t, account));
+    const initial = history.find((t) => t.type === "Начальный");
+    if (s.opening && !history.length && bankMoney(s.opening))
+      result.push(
+        row("tx", {
+          account,
+          type: "Начальный",
+          date: batch.date,
+          amount: bankMoney(s.opening),
+          batch: s.hash,
+        }),
+      );
+    if (initial && initial.date > batch.date) {
+      const prior = of(result, "tx").filter((t) => t.date < initial.date);
+      check(
+        s.opening &&
+          bankMoney(s.opening) + sum(prior, (t) => move(t, account)) ===
+            initial.amount,
+        "Ранний период не сходится с начальным остатком. Проверьте пропуски и суммы.",
+      );
+      result = result.filter((t) => t !== initial);
+      if (bankMoney(s.opening))
+        result.push({
+          ...initial,
+          date: batch.date,
+          amount: bankMoney(s.opening),
+          batch: s.hash,
+        });
+      batch.rebased =
+        "Начальный остаток перенесён на начало подтверждённой истории";
+    }
+    if (
+      s.hold &&
+      !of(rs, "statement").some(
+        (t) => t.account === account && t.end > batch.end,
+      )
+    )
+      result = result.map((t) =>
+        t.id === account
+          ? track(t, { ...t, hold: bankMoney(s.hold) }, String(batch.end))
+          : t,
+      );
+  }
+  return result;
+}
+export function reconcile(rs: Row[], s: Row) {
+  if (!s.closing || !s.account) return null;
+  return (
+    sum(
+      of(rs, "tx").filter((t) => t.date <= s.end),
+      (t) =>
+        t.to === s.account && t.arrival > s.end
+          ? 0
+          : move(t, String(s.account)),
+    ) - bankMoney(s.closing)
+  );
+}
