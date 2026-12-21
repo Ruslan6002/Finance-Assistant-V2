@@ -967,18 +967,21 @@ function App() {
           a.some((t) => t.hash === s.hash)
         )
           continue;
+        const same = (t: Row) =>
+          s.accountKey ? t.accountKey === s.accountKey : t.name === s.name;
         s.account =
           (report
             ? cars.length === 1
               ? cars[0]
               : undefined
-            : s.identified &&
-                accounts.filter((t) => t.name === s.name).length === 1
-              ? accounts.find((t) => t.name === s.name)
+            : s.identified && accounts.filter(same).length === 1
+              ? accounts.find(same)
               : undefined
           )?.id || "";
         if (!report && !s.account && s.identified && s.name) {
-          const prior = a.find((t) => t.name === s.name);
+          const prior = a.find((t) =>
+            s.accountKey ? t.accountKey === s.accountKey : t.name === s.name,
+          );
           if (prior) s.account = prior.account || prior.hash + "a";
         }
         a.push(s);
@@ -1037,7 +1040,7 @@ function App() {
                   return merge(s, data);
                 } catch (e) {
                   ok = false;
-                  return String(e);
+                  return e instanceof Error ? e.message : String(e);
                 }
               }
               if (typeof next !== "string") {
@@ -1120,7 +1123,9 @@ function App() {
               );
             } catch (e) {
               ok = false;
-              return <p>{String(e)}</p>;
+              return (
+                <p role="alert">{e instanceof Error ? e.message : String(e)}</p>
+              );
             }
           }
           return (
@@ -3253,7 +3258,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.5")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.6")}
         <div className="columns preferences">
           <section>
             <h2>

@@ -73,6 +73,7 @@ export function parse(lines: string[][], hash: string, report = false) {
     report,
     account: "",
     identified: !!number,
+    accountKey: "",
     name: [bank, number].filter(Boolean).join(" "),
     opening: val(
       "Начальный остаток|Входящий остаток|Остаток на начало|Opening",
@@ -248,6 +249,7 @@ export function merge(s: Sheet, rs: Row[]) {
     result.push(
       row("account", {
         id: s.hash + "a",
+        ...(s.accountKey ? { accountKey: s.accountKey } : {}),
         name: s.name,
         type: s.kind,
         lock: s.kind === "Депозит" ? 1 : 0,

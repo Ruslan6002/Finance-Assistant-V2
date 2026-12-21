@@ -1,3 +1,4 @@
+import { kaspiGold } from "./kaspi.ts";
 import { limitXlsx } from "./formats.ts";
 import Papa from "papaparse";
 import { check } from "./domain.ts";
@@ -12,6 +13,7 @@ export async function read(f: File, report = false) {
   check(f.size <= 8e6, "До 8 МБ на файл");
   const b = await f.arrayBuffer(),
     hash = await digest(b);
+  let gold = false;
   let lines: string[][];
   if (/\.pdf$/i.test(f.name)) {
     const pdf = await import("pdfjs-dist");
@@ -21,6 +23,7 @@ export async function read(f: File, report = false) {
     const task = pdf.getDocument({ data: b, stopAtErrors: true });
     const doc = await task.promise;
     lines = [];
+    const raw: string[][] = [];
     try {
       check(doc.numPages <= 100, "До 100 страниц");
       for (let i = 1; i <= doc.numPages; i++) {
@@ -35,6 +38,7 @@ export async function read(f: File, report = false) {
             ]);
           }
         for (const [, items] of [...bands].sort((a, b) => b[0] - a[0])) {
+          raw.push(items.sort((a, b) => a[0] - b[0]).map((x) => x[1]));
           const l = items
             .sort((a, b) => a[0] - b[0])
             .flatMap((x) => x[1].split(/[;|]/));
@@ -47,6 +51,13 @@ export async function read(f: File, report = false) {
           else lines.push(l);
         }
         page.cleanup();
+      }
+      if (!report) {
+        const detected = kaspiGold(raw);
+        if (detected) {
+          gold = true;
+          lines = detected;
+        }
       }
       check(lines.length, "PDF без текста. Выберите CSV или XLSX");
     } finally {
@@ -85,5 +96,12 @@ export async function read(f: File, report = false) {
     lines.length <= 6000 && lines.every((l) => l.length <= 150),
     "Слишком большая таблица",
   );
-  return parse(lines, hash, report);
+  const sheet = parse(lines, hash, report);
+  if (gold) {
+    const iban = sheet.name.match(/KZ[A-Z0-9]{18}/i)?.[0];
+    if (iban)
+      sheet.accountKey = await digest(new TextEncoder().encode(iban).buffer);
+    sheet.name = "Kaspi Gold" + (iban ? " •• " + iban.slice(-4) : "");
+  }
+  return sheet;
 }

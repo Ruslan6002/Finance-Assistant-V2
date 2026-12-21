@@ -629,3 +629,40 @@ test("Метаданные, конфликт привязки и дубли ID",
     /Дубль/,
   );
 });
+import { kaspiGold } from "./kaspi.ts";
+const gold = [
+  ["Справка"],
+  ["по Kaspi Gold за период с 28.12.24 по 02.01.25"],
+  ["Доступно на 02.01.25:", "+ 2 000,50 ₸"],
+  ["Доступно на 28.12.24", "+ 1 000,50 ₸"],
+  ["Доступно на 02.01.25", "+ 2 000,50 ₸"],
+  ["Дата", "Сумма", "Операция", "Детали"],
+  ["02.01.25", "- 50,00 ₸", "Покупка", "Тест"],
+  ["АО «Kaspi Bank»"],
+  ["Приложение к справке"],
+  ["Дата", "Сумма", "Операция", "Детали"],
+  ["02.01.25", "- 50,00 ₸", "Покупка", "Тест"],
+  ["30.12.24", "+ 1 100,00 ₸", "Пополнение", "Пример"],
+  ["продолжение"],
+  ["- Сумма заблокирована."],
+];
+test("Kaspi Gold: баланс, два года, повторные заголовки и одинаковые покупки", () => {
+  const s = parse(kaspiGold(gold)!, "gold"),
+    p = preview(s, []);
+  assert.deepEqual(
+    [s.from, s.until, p.diff, p.rows.length],
+    ["2024-12-28", "2025-01-02", 0, 3],
+  );
+  assert.match(p.rows[2].name, /продолжение/);
+  const rows = merge(s, []);
+  verify(rows);
+  assert.equal(reconcile(rows, p.batch), 0);
+  assert.equal(merge(s, rows).length, rows.length);
+  assert.equal(snapshot(rows, s.until).assets, 200050);
+});
+test("Kaspi Gold: отказ при повреждённой дате, сумме или пропущенном остатке", () => {
+  assert.throws(() => kaspiGold([...gold, ["31.02.25 - 500,50 ₸ Оплата"]]));
+  assert.throws(() => kaspiGold([...gold, ["01.01.25 500,50 ₸ Оплата"]]));
+  assert.throws(() => kaspiGold(gold.filter((_, i) => i !== 3)));
+  assert.equal(kaspiGold([["Дата", "Сумма"]]), undefined);
+});
