@@ -837,7 +837,7 @@ function App() {
                   <button
                     onClick={() =>
                       save([
-                        ...rs.filter((t) => t !== existing),
+                        ...rs.filter((t) => t !== existing && t.feeOf !== r.id),
                         ...JSON.parse(String(r.pair)),
                       ])
                     }
@@ -960,32 +960,32 @@ function App() {
         "Общий размер до 24 МБ",
       );
       const a: Sheet[] = [];
-      for (const f of files) {
-        const s = await read(f, report);
-        if (
-          rs.some((r) => r.hash === s.hash) ||
-          a.some((t) => t.hash === s.hash)
-        )
-          continue;
-        const same = (t: Row) =>
-          s.accountKey ? t.accountKey === s.accountKey : t.name === s.name;
-        s.account =
-          (report
-            ? cars.length === 1
-              ? cars[0]
-              : undefined
-            : s.identified && accounts.filter(same).length === 1
-              ? accounts.find(same)
-              : undefined
-          )?.id || "";
-        if (!report && !s.account && s.identified && s.name) {
-          const prior = a.find((t) =>
-            s.accountKey ? t.accountKey === s.accountKey : t.name === s.name,
-          );
-          if (prior) s.account = prior.account || prior.hash + "a";
+      for (const f of Array.from(files))
+        for (const s of await read(f, report)) {
+          if (
+            rs.some((r) => r.hash === s.hash) ||
+            a.some((t) => t.hash === s.hash)
+          )
+            continue;
+          const same = (t: Row) =>
+            s.accountKey ? t.accountKey === s.accountKey : t.name === s.name;
+          s.account =
+            (report
+              ? cars.length === 1
+                ? cars[0]
+                : undefined
+              : s.identified && accounts.filter(same).length === 1
+                ? accounts.find(same)
+                : undefined
+            )?.id || "";
+          if (!report && !s.account && s.identified && s.name) {
+            const prior = a.find((t) =>
+              s.accountKey ? t.accountKey === s.accountKey : t.name === s.name,
+            );
+            if (prior) s.account = prior.account || prior.hash + "a";
+          }
+          a.push(s);
         }
-        a.push(s);
-      }
       if (!a.length) notify("Файлы уже загружены");
       choose([]);
       I(a);
@@ -1012,6 +1012,10 @@ function App() {
       </label>
     );
   }
+  const feeText = (u: Row, v: Row) =>
+    -u.amount > v.amount
+      ? " · подтвердить комиссию " + fmt(-u.amount - v.amount)
+      : "";
   function importer() {
     let data = rs,
       ok = true;
@@ -1060,13 +1064,20 @@ function App() {
               return (
                 <>
                   <p>
+                    {s.notice && (
+                      <strong>
+                        {s.notice}
+                        <br />
+                      </strong>
+                    )}
                     {p.rows.length} строк · {p.batch.date} — {p.batch.end}
                     <br />
                     Новых {p.matches.filter((m) => m.choice === "add").length} ·
                     Пропущено{" "}
                     {p.matches.filter((m) => m.choice === "skip").length} ·
                     Уточнить {p.matches.filter((m) => !m.choice).length}
-                    {typeof next !== "string" && p.batch.closing ? (
+                    {typeof next !== "string" &&
+                    reconcile(next, p.batch) !== null ? (
                       <>
                         <br />
                         Журнал минус банк {fmt(reconcile(next, p.batch))}
@@ -1131,7 +1142,7 @@ function App() {
           return (
             <section key={s.hash}>
               <h3>
-                <SheetIcon size={18} /> Файл {i + 1} · {s.name}
+                <SheetIcon size={18} /> Счёт {i + 1} · {s.name}
               </h3>
               <select
                 aria-label="Назначение"
@@ -1240,6 +1251,7 @@ function App() {
                   Связать перевод · {u.date}{" "}
                   {data.find((t) => t.id === u.account)?.name} → {v.date}{" "}
                   {data.find((t) => t.id === v.account)?.name} · {fmt(v.amount)}
+                  {feeText(u, v)}
                 </label>
               );
             })}
@@ -1415,8 +1427,10 @@ function App() {
       b.balances.map((a) =>
         line(
           find(a.id)!,
-          fmt(a.book),
-          "Доступно " + fmt(a.available) + (a.lock ? " · защищён" : ""),
+          a.incomplete ? "Оборот " + fmt(a.turnover) : fmt(a.book),
+          a.incomplete
+            ? "Остаток неизвестен"
+            : "Доступно " + fmt(a.available) + (a.lock ? " · защищён" : ""),
         ),
       ),
     );
@@ -1546,7 +1560,13 @@ function App() {
               {b.balances
                 .filter((a) => !find(a.id)?.archive)
                 .slice(0, 3)
-                .map((a) => line(find(a.id)!, fmt(a.book), find(a.id)?.type))}
+                .map((a) =>
+                  line(
+                    find(a.id)!,
+                    a.incomplete ? "Оборот " + fmt(a.turnover) : fmt(a.book),
+                    find(a.id)?.type,
+                  ),
+                )}
               <button onClick={() => go(2)}>
                 Все счета <ArrowRight size={17} />
               </button>
@@ -1846,27 +1866,27 @@ function App() {
             <details>
               <summary>
                 <Badge icon={Banknote} tone={3} />
-                Разобрать поступления ·{" "}
-                {
-                  unknown.filter((t) => t.type === "Неясно" && t.amount > 0)
-                    .length
-                }
+                Разобрать операции ·{" "}
+                {unknown.filter((t) => t.type === "Неясно").length}
               </summary>
               {unknown
-                .filter((t) => t.type === "Неясно" && t.amount > 0)
+                .filter((t) => t.type === "Неясно")
                 .map((t) => (
                   <section key={t.id}>
                     {line(t, fmt(t.amount), t.date + " · " + name(t.account))}
-                    {[
-                      "Доход",
-                      "Доход ИП",
-                      "Чужие",
-                      "Возврат займа",
-                      "Заём",
-                      "Топливо +",
-                      "Амортизация +",
-                      "Перевод",
-                    ].map((type) => (
+                    {(t.amount < 0
+                      ? ["Расход", "Расход ИП", "Комиссия", "Налог", "Перевод"]
+                      : [
+                          "Доход",
+                          "Доход ИП",
+                          "Чужие",
+                          "Возврат займа",
+                          "Заём",
+                          "Топливо +",
+                          "Амортизация +",
+                          "Перевод",
+                        ]
+                    ).map((type) => (
                       <button
                         key={type}
                         onClick={() => {
@@ -1878,9 +1898,9 @@ function App() {
                             E({
                               ...t,
                               type,
-                              to: t.account,
-                              account: source.id,
-                              amount: -t.amount,
+                              to: t.amount < 0 ? source.id : t.account,
+                              account: t.amount < 0 ? t.account : source.id,
+                              amount: -Math.abs(t.amount),
                             });
                           } else
                             E({
@@ -1938,7 +1958,13 @@ function App() {
                       ? "Без сверки"
                       : "Файл Δ " + fmt(+s.diff),
                   )}
+                  {!!s.closing &&
+                    metric(
+                      "Остаток по выписке",
+                      privacy ? "••••" : String(s.closing),
+                    )}
                   {s.account &&
+                    reconcile(rs, s) !== null &&
                     metric("Журнал − выписка", fmt(reconcile(rs, s)))}
                 </div>
               ))}
@@ -1946,11 +1972,12 @@ function App() {
                 <button
                   key={t.id + u.id}
                   onClick={async () =>
-                    (await approve("Связать как перевод?")) &&
+                    (await approve("Связать как перевод?" + feeText(t, u))) &&
                     save(link(rs, t, u))
                   }
                 >
                   {t.date} {name(t.account)} → {name(u.account)} {fmt(u.amount)}
+                  {feeText(t, u)}
                 </button>
               ))}
             </details>
@@ -2987,9 +3014,10 @@ function App() {
                 {b.balances.map((a) => (
                   <details key={a.id}>
                     <summary>
-                      {a.name} · {fmt(a.book)}
+                      {a.name} ·{" "}
+                      {a.incomplete ? "Оборот " + fmt(a.turnover) : fmt(a.book)}
                     </summary>
-                    {metric("Блокировки", fmt(a.book - a.available))}
+                    {metric("Блокировки", fmt(Number(find(a.id)?.hold || 0)))}
                     {metric("Ликвидно", fmt(a.liquid))}
                     {journal(
                       b.tx.filter(
@@ -3258,7 +3286,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.6")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.7")}
         <div className="columns preferences">
           <section>
             <h2>

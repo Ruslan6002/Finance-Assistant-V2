@@ -666,3 +666,136 @@ test("Kaspi Gold: отказ при повреждённой дате, сумм�
   assert.throws(() => kaspiGold(gold.filter((_, i) => i !== 3)));
   assert.equal(kaspiGold([["Дата", "Сумма"]]), undefined);
 });
+
+import { statements, type Band } from "./statements.ts";
+test("Halyk analytics splits accounts and excludes bonus and zero lines", () => {
+  const lines: Band[] = [
+    [
+      1,
+      100,
+      [43, "Аналитический отчет по операциям клиента"],
+      [419, "Сумма расходов"],
+      [499, "7"],
+    ],
+    [
+      1,
+      98,
+      [43, "за период с 01.01.2025 по 03.01.2025"],
+      [420, "Сумма доходов"],
+      [499, "2"],
+    ],
+    [1, 91, [47, "2025-"], [101, "Карточный"]],
+    [
+      1,
+      90,
+      [69, "Расход"],
+      [138, "KZ*0001"],
+      [313, "-7"],
+      [329, "₸"],
+      [375, "Тест"],
+    ],
+    [1, 89, [47, "01-02"]],
+    [1, 81, [47, "2025-"], [101, "Депозитный"]],
+    [
+      1,
+      80,
+      [69, "Доход"],
+      [138, "KZ*0002"],
+      [313, "+1"],
+      [329, "₸"],
+      [375, "Тест"],
+    ],
+    [1, 79, [47, "01-02"]],
+    [1, 60, [69, "Доход"], [101, "Бонусы"], [313, "+1"], [329, "₸"]],
+    [1, 50, [69, "Расход"], [188, "между своими"], [313, "0"], [329, "₸"]],
+  ];
+  const ss = statements(lines, "a")!;
+  assert.deepEqual(
+    ss.map((s) => s.kind),
+    ["Карта", "Депозит"],
+  );
+  const list = ss.reduce<Row[]>((r, s) => merge(s, r), []);
+  assert.equal(of(list, "tx").length, 2);
+  assert.equal(ledger(list).liquid, 0);
+  assert.equal(ledger(list).assets, 0);
+  assert.throws(() => statements(lines.slice(0, -2), "b"));
+});
+test("Halyk IP debits and credits reconcile without extra VAT", () => {
+  const lines: Band[] = [
+    [
+      1,
+      100,
+      [
+        30,
+        "ВЫПИСКА ПО СЧЕТУ HSBKKZKX Клиент ИП Тест KZ000000000000000000 (KZT)",
+      ],
+    ],
+    [1, 90, [25, "Входящий остаток:"], [282, "2.00"], [499, "01-01-2025"]],
+    [1, 70, [31, "02.01.2025"], [260, "9.00"], [410, "Оплата за услуги"]],
+    [
+      1,
+      60,
+      [31, "02.01.2025"],
+      [185, "3.00"],
+      [410, "Комиссия за ведение"],
+      [548, "0.10"],
+    ],
+    [1, 50, [25, "Обороты:"]],
+    [1, 49, [168, "3.00"], [243, "9.00"]],
+    [1, 40, [25, "Исходящий остаток:"], [282, "8.00"], [499, "03-01-2025"]],
+  ];
+  const s = statements(lines, "b")![0];
+  assert.equal(preview(s, []).diff, 0);
+  assert.deepEqual(
+    preview(s, []).rows.map((t) => t.type),
+    ["Доход ИП", "Комиссия"],
+  );
+  assert.throws(() =>
+    statements(
+      lines.filter((r) => r[1] !== 60),
+      "b",
+    ),
+  );
+});
+test("Freedom holds are not purchases and reconcile independently", () => {
+  const lines: Band[] = [
+    [
+      1,
+      100,
+      [
+        57,
+        "Фридом Выписка по карте Super Card за период с 01.01.2025 по 03.01.2025",
+      ],
+    ],
+    [1, 92, [260, "TEST"], [437, "KZT"], [498, "40.00 ₸"]],
+    [1, 80, [260, "Покупка"], [500, "-4.00₸"]],
+    [1, 70, [260, "Сумма в обработке"], [500, "1.00₸"]],
+    [2, 50, [71, "02.01.2025"], [272, "KZT"], [309, "Покупка"]],
+    [2, 49, [196, "-4.00 ₸"]],
+    [2, 42, [309, "Сумма в"]],
+    [2, 40, [71, "02.01.2025"], [196, "-1.00 ₸"], [272, "KZT"]],
+    [2, 38, [309, "обработке"]],
+  ];
+  const s = statements(lines, "c")![0];
+  assert.equal(s.hold, "1.00");
+  assert.equal(s.opening, "");
+  const data = merge(s, []);
+  assert.equal(ledger(data).expenses, 400);
+  assert.equal(merge(s, data), data);
+  assert.throws(() => statements(lines.slice(0, -3), "c"));
+});
+test("card reference enables fee confirmation without doubling expenses", () => {
+  const a = tx("Неясно", -11, { route: "card0000", structured: 1 }),
+    b = tx("Неясно", 10, { account: dep.id, card: "0000", route: "cardIn" });
+  const list = [card, dep, a, b];
+  assert.equal(pairs(list).length, 1);
+  assert.equal(pairs([a, { ...b, card: "1111" }]).length, 0);
+  const linked = link(list, a, b);
+  validate(linked);
+  assert.equal(ledger(linked).expenses, 100);
+  assert.equal(ledger(linked).earned, 0);
+  assert.deepEqual(
+    ledger(linked).balances.map((a) => a.book),
+    [-1100, 1000],
+  );
+});

@@ -80,6 +80,9 @@ export function parse(lines: string[][], hash: string, report = false) {
     ),
     closing: val("Конечный остаток|Исходящий остаток|Остаток на конец|Closing"),
     hold: val("Блокировки|Hold"),
+    notice: "",
+    card: "",
+    structured: false,
     choices: {} as Record<string, string>,
   };
 }
@@ -91,6 +94,7 @@ export function preview(s: Sheet, rs: Row[]) {
     name: s.name,
     hash: s.hash,
     ...(s.report ? { car: account } : { account }),
+    notice: s.notice,
     opening: s.opening,
     closing: s.closing,
     hold: s.hold,
@@ -139,6 +143,12 @@ export function preview(s: Sheet, rs: Row[]) {
       batch: s.hash,
       type: amount < 0 ? "Расход" : "Неясно",
     });
+    if (s.structured) {
+      r.type = l[3];
+      r.route = l[4];
+      r.structured = 1;
+    }
+    if (s.card) r.card = s.card;
     const signal = signs[norm(r.name)];
     if (typeof signal === "string" && amount < 0 === (signal === "Комиссия"))
       r.type = signal;
@@ -251,6 +261,7 @@ export function merge(s: Sheet, rs: Row[]) {
         id: s.hash + "a",
         ...(s.accountKey ? { accountKey: s.accountKey } : {}),
         name: s.name,
+        ...(s.structured && !s.opening ? { unanchored: 1 } : {}),
         type: s.kind,
         lock: s.kind === "Депозит" ? 1 : 0,
       }),
@@ -344,7 +355,15 @@ export function merge(s: Sheet, rs: Row[]) {
   return result;
 }
 export function reconcile(rs: Row[], s: Row) {
-  if (!s.closing || !s.account) return null;
+  if (
+    !s.closing ||
+    !s.account ||
+    (s.notice &&
+      !s.opening &&
+      rs.some((a) => a.id === s.account && a.unanchored) &&
+      !rs.some((t) => t.account === s.account && t.type === "Начальный"))
+  )
+    return null;
   return (
     sum(
       of(rs, "tx").filter((t) => t.date <= s.end),

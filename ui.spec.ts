@@ -501,3 +501,25 @@ test("Формы и отмена удаления", async ({ page: p }, info) =>
   await click("Отмена");
   await expect(p.locator(".entry")).toHaveCount(1);
 });
+
+test("Все выбранные файлы сохраняются одной загрузкой", async ({ page: p }) => {
+  await p.goto("./");
+  const files = ["One", "Two"].map((name) => ({
+    name: name + ".csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "Account " + name + "\ndate;amount;name\n2025-01-01;-1;Shop",
+    ),
+  }));
+  const upload = () =>
+    p.locator("input[type=file]").first().setInputFiles(files);
+  await upload();
+  await expect(p.getByLabel("Назначение", { exact: true })).toHaveCount(2);
+  await p.getByText("Подтвердить импорт").click();
+  await p.locator(".decision .primary").click();
+  await expect(p.locator("h1")).toContainText("-2");
+  await p.reload();
+  await p.getByRole("button", { name: "Операции", exact: true }).click();
+  await upload();
+  await expect(p.getByText("Файлы уже загружены")).toBeVisible();
+});

@@ -19,13 +19,35 @@ export function apply(rs: Row[], rule: Row) {
 export function pairs(rs: Row[]) {
   const a = of(rs, "tx").filter((t) => !t.to && !t.car && !t.bill && !t.fund);
   return a
-    .filter((t) => t.type === "Расход")
+    .filter(
+      (t) =>
+        t.amount < 0 &&
+        (t.type === "Расход" || (t.type === "Неясно" && t.route)),
+    )
     .flatMap((t) =>
       a
         .filter(
           (u) =>
             u.type === "Неясно" &&
-            t.amount === -u.amount &&
+            u.amount > 0 &&
+            (t.structured || u.structured
+              ? t.date === u.date &&
+                ((t.route === "own" &&
+                  u.route === "own" &&
+                  t.amount === -u.amount) ||
+                  (t.route === "ip" &&
+                    u.route === "onlb" &&
+                    t.amount === -u.amount) ||
+                  (u.card &&
+                    t.route === "card" + u.card &&
+                    -t.amount >= u.amount &&
+                    (u.route === "cardIn" ||
+                      /с карты другого банка/i.test(u.name))) ||
+                  (t.route === "transfer" &&
+                    t.amount === -u.amount &&
+                    (u.route === "transfer" ||
+                      /freedom|с карты другого банка/i.test(u.name))))
+              : t.amount === -u.amount) &&
             t.account !== u.account &&
             Math.abs(days(t.date, u.date)) <= 4,
         )
@@ -33,12 +55,33 @@ export function pairs(rs: Row[]) {
     );
 }
 export function link(rs: Row[], t: Row, u: Row) {
-  return rs
+  const fee = -t.amount - u.amount;
+  check(
+    fee === 0 || (fee > 0 && u.card && t.route === "card" + u.card),
+    "Проверьте разницу перевода",
+  );
+  const list = fee
+    ? [
+        ...rs,
+        {
+          ...t,
+          id: t.id + "-fee",
+          feeOf: t.id,
+          amount: -fee,
+          type: "Комиссия",
+          bankId: "",
+          route: "",
+          name: "Комиссия перевода",
+        },
+      ]
+    : rs;
+  return list
     .filter((r) => r !== u)
     .map((r) =>
       r === t
         ? {
             ...r,
+            ...(fee ? { original: t.amount, amount: -u.amount } : {}),
             type: "Перевод",
             to: u.account,
             arrival: u.date > t.date ? u.date : t.date,

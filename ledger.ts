@@ -136,12 +136,18 @@ export function ledger(rs: Row[], date = "9999-12-31") {
   const tx = of(rs, "tx");
   const transit = sum(tx, (t) => (t.to && t.arrival > date ? -t.amount : 0));
   const balances = of(rs, "account").map((a) => {
-    const book = sum(tx, (t) =>
+    const incomplete =
+        !!a.unanchored &&
+        !tx.some((t) => t.account === a.id && t.type === "Начальный"),
+      turnover = sum(tx, (t) =>
         t.to === a.id && t.arrival > date ? 0 : move(t, a.id),
       ),
-      available = safe(book - Number(a.hold || 0));
+      book = incomplete ? 0 : turnover,
+      available = incomplete ? 0 : safe(book - Number(a.hold || 0));
     return {
       ...a,
+      incomplete: Number(incomplete),
+      turnover,
       lock: a.lock,
       availableForFunds: Math.max(0, available),
       book,
@@ -150,7 +156,16 @@ export function ledger(rs: Row[], date = "9999-12-31") {
     };
   });
   const other = Math.max(0, sum(tx, foreign));
-  let pending = other;
+  const missing = new Set(
+    balances.filter((a) => a.incomplete).map((a) => a.id),
+  );
+  let pending = Math.max(
+    0,
+    sum(
+      tx.filter((t) => !missing.has(String(t.account))),
+      foreign,
+    ),
+  );
   for (const a of balances.filter((a) => a.lock)) {
     const alreadyExcluded = Math.min(
       pending,

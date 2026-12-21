@@ -1,3 +1,4 @@
+import { statements, type Band } from "./statements.ts";
 import { kaspiGold } from "./kaspi.ts";
 import { limitXlsx } from "./formats.ts";
 import Papa from "papaparse";
@@ -13,7 +14,9 @@ export async function read(f: File, report = false) {
   check(f.size <= 8e6, "До 8 МБ на файл");
   const b = await f.arrayBuffer(),
     hash = await digest(b);
-  let gold = false;
+  let gold = false,
+    card = "";
+  const all: Band[] = [];
   let lines: string[][];
   if (/\.pdf$/i.test(f.name)) {
     const pdf = await import("pdfjs-dist");
@@ -37,8 +40,13 @@ export async function read(f: File, report = false) {
               [item.transform[4], item.str.trim()],
             ]);
           }
-        for (const [, items] of [...bands].sort((a, b) => b[0] - a[0])) {
+        for (const [y, items] of [...bands].sort((a, b) => b[0] - a[0])) {
           raw.push(items.sort((a, b) => a[0] - b[0]).map((x) => x[1]));
+          all.push([
+            i,
+            y,
+            ...items.map(([x, t]): [number, string] => [Math.round(x), t]),
+          ]);
           const l = items
             .sort((a, b) => a[0] - b[0])
             .flatMap((x) => x[1].split(/[;|]/));
@@ -55,8 +63,22 @@ export async function read(f: File, report = false) {
       if (!report) {
         const detected = kaspiGold(raw);
         if (detected) {
+          card =
+            raw
+              .flat()
+              .find((x) => /^\*\d{4}$/.test(x))
+              ?.slice(1) || "";
           gold = true;
           lines = detected;
+        } else {
+          const found = statements(all, hash);
+          if (found) {
+            for (const s of found)
+              s.accountKey = await digest(
+                new TextEncoder().encode(s.accountKey).buffer,
+              );
+            return found;
+          }
         }
       }
       check(lines.length, "PDF без текста. Выберите CSV или XLSX");
@@ -103,5 +125,6 @@ export async function read(f: File, report = false) {
       sheet.accountKey = await digest(new TextEncoder().encode(iban).buffer);
     sheet.name = "Kaspi Gold" + (iban ? " •• " + iban.slice(-4) : "");
   }
-  return sheet;
+  sheet.card = card;
+  return [sheet];
 }
