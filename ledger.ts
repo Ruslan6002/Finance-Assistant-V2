@@ -98,6 +98,11 @@ export function validate(rs: Row[]) {
         );
         paid.set(String(r.bill), (paid.get(String(r.bill)) || 0) - r.amount);
       }
+      if (r.to && r.arrivalId) {
+        const key = r.to + "#" + r.arrivalId;
+        check(!bank.has(key), "Дубль ID зачисления");
+        bank.add(key);
+      }
       if (r.bankId) {
         const key = r.account + "#" + r.bankId;
         check(!bank.has(key), "Дубль ID банка");

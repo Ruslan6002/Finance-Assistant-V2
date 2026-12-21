@@ -564,3 +564,36 @@ test("Перерасход топлива после активации и по�
   z = budget([...a, tx("Топливо +", 50, { fund: fund.id })], card.date, p);
   assert.deepEqual([z.fuel, z.free], [5000, 105000]);
 });
+test("Метаданные, конфликт привязки и дубли ID", () => {
+  const s = parse(
+    [
+      ["Народный банк QORJIN"],
+      ["За период с 01.01.2026 по 31.01.2026"],
+      ["Входящий остаток: 400"],
+      ["Исходящий остаток: 350"],
+      ["Дата", "Сумма", "ID"],
+      ["17.01.2026", "-50", "ABC"],
+    ],
+    "demo",
+  );
+  s.account = card.id;
+  assert.deepEqual(
+    [s.name, s.kind, s.until, preview(s, []).diff],
+    ["Halyk", "Депозит", "2026-01-31", 0],
+  );
+  const original = tx("Расход", -50, { bankId: "XYZ", date: "2026-01-17" });
+  s.choices["demo-0"] = original.id;
+  assert.throws(() => merge(s, [original]), /Разные ID/);
+  s.data.push(s.data[0]);
+  assert.throws(() => preview(s, []), /Повтор ID/);
+  assert.throws(
+    () =>
+      validate([
+        card,
+        dep,
+        tx("Перевод", -50, { to: dep.id, arrivalId: "abc" }),
+        tx("Доход", 50, { account: dep.id, bankId: "abc" }),
+      ]),
+    /Дубль/,
+  );
+});

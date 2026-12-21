@@ -186,6 +186,7 @@ function Picker({
                 if (q.trim()) pick(q.trim());
               }
             }}
+            aria-label="Поиск или новая категория"
             placeholder="Поиск или новая категория"
             value={q}
             onChange={(e) => Q(e.target.value)}
@@ -965,9 +966,16 @@ function App() {
         )
           continue;
         s.account =
-          (report ? cars[0] : accounts.find((t) => t.name === s.name))?.id ||
-          "";
-        if (!report && !s.account && s.name) {
+          (report
+            ? cars.length === 1
+              ? cars[0]
+              : undefined
+            : s.identified &&
+                accounts.filter((t) => t.name === s.name).length === 1
+              ? accounts.find((t) => t.name === s.name)
+              : undefined
+          )?.id || "";
+        if (!report && !s.account && s.identified && s.name) {
           const prior = a.find((t) => t.name === s.name);
           if (prior) s.account = prior.account || prior.hash + "a";
         }
