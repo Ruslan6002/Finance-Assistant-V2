@@ -7,7 +7,13 @@ export default defineConfig({
   },
   globalSetup: "./server.ts",
   projects: [
-    { name: "chromium", use: { browserName: "chromium" } },
+    {
+      name: "chromium",
+      use: {
+        browserName: "chromium",
+        launchOptions: { executablePath: process.env.CHROME_PATH },
+      },
+    },
     { name: "webkit", use: { browserName: "webkit" } },
   ],
 });

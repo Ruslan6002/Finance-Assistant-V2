@@ -21,11 +21,11 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run browser
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name == 'workflow_dispatch' && vars.ENABLE_PAGES == 'true'
+        if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'
         with:
           path: dist
   publish:
-    if: github.event_name == 'workflow_dispatch' && vars.ENABLE_PAGES == 'true'
+    if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'
     needs: verify
     runs-on: ubuntu-latest
     environment: github-pages
