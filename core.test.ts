@@ -799,3 +799,130 @@ test("card reference enables fee confirmation without doubling expenses", () => 
     [-1100, 1000],
   );
 });
+
+import {
+  combine,
+  confirmBalance,
+  configure,
+  distribute,
+  keys,
+} from "./accounts.ts";
+test("RC7 closing-only balance, holds, subsequent expense, original ledger", () => {
+  const date = "2025-02-10",
+    a = row("account", { unanchored: 1, hold: 200 });
+  const rows = [
+    a,
+    row("statement", { date, account: a.id, end: date, closing: "12.34" }),
+    row("tx", { date, account: a.id, type: "Расход", amount: -900 }),
+    row("tx", {
+      date: add(date, 1),
+      account: a.id,
+      type: "Расход",
+      amount: -100,
+    }),
+  ];
+  const b = snapshot(rows, date);
+  assert.equal(b.balances[0].reported, 1234);
+  assert.equal(b.free, 0);
+  for (const net of [true, false]) {
+    const next = confirmBalance(rows, a.id, date, 1234, net);
+    verify(next);
+    assert.deepEqual(of(next, "tx"), of(rows, "tx"));
+    assert.equal(snapshot(next, add(date, -1)).free, 0);
+    assert.equal(snapshot(next, date).free, net ? 1234 : 1034);
+    assert.equal(snapshot(next, add(date, 1)).free, net ? 1134 : 934);
+    assert.equal(snapshot(next, date).earned, 0);
+  }
+});
+test("Halyk zero and missing balances are different", () => {
+  const date = "2025-02-01",
+    s = parse(
+      [
+        ["Halyk"],
+        ["Account TEST"],
+        ["date", "amount", "name"],
+        [date, "-1", "Shop"],
+      ],
+      "sheet",
+    );
+  const list = merge(s, []);
+  assert.equal(snapshot(list, date).balances[0].incomplete, 1);
+  const confirmed = confirmBalance(list, "sheeta", date, 0, false);
+  assert.equal(snapshot(confirmed, date).balances[0].incomplete, 0);
+  assert.equal(snapshot(confirmed, date).free, 0);
+  s.opening = "0.00";
+  assert.equal(snapshot(merge(s, []), date).balances[0].incomplete, 0);
+});
+test("rename, archive and combine preserve history, keys and links", () => {
+  const a = row("account", { name: "A", accountKey: "one" }),
+    b = row("account", { name: "B", accountKey: "two" });
+  const list = [
+    a,
+    b,
+    card,
+    row("fund", { account: a.id }),
+    tx("Перевод", -5, { to: a.id }),
+    tx("Начальный", 50, { account: a.id }),
+    tx("Начальный", 50, { account: b.id }),
+  ];
+  const changed = configure(list, a.id, { name: "C", archive: 1 }, a.date);
+  assert.equal(of(changed, "tx").length, 3);
+  const next = combine(changed, a.id, b.id);
+  assert.equal(of(next, "tx").length, 2);
+  assert.equal(of(next, "fund")[0].account, b.id);
+  assert.equal(of(next, "tx")[0].to, b.id);
+  assert.equal(ledger(next).assets, 5000);
+  assert.ok(keys(next.find((x) => x.id === b.id)!).includes("one"));
+  assert.throws(() => combine(changed, a.id, card.id));
+});
+test("ambiguous purchases need an explicit decision on merge", () => {
+  const a = tx("Расход", -2),
+    b = tx("Расход", -2, { account: dep.id });
+  const list = [card, dep, a, b];
+  assert.throws(() => combine(list, card.id, dep.id));
+  assert.equal(
+    ledger(combine(list, card.id, dep.id, { [a.id]: "both" })).expenses,
+    400,
+  );
+  const joined = combine(list, card.id, dep.id, { [a.id]: "same" });
+  assert.equal(ledger(joined).expenses, 200);
+  assert.equal(JSON.parse(String(joined[0].merged))[0].duplicates[0].id, a.id);
+});
+test("setup covers locked reserve once and starts after old expenses", () => {
+  const d = card.date,
+    rs = [
+      card,
+      { ...dep, purpose: "Автомобиль" },
+      tx("Начальный", 100),
+      tx("Начальный", 30, { account: dep.id }),
+      tx("Расход", -10),
+    ];
+  const next = distribute(rs, d, [0, 1000, 3000, 0], add(d, 10));
+  verify(next);
+  const b = budget(next, d, of(next, "period")[0]);
+  assert.equal(b.free, 8000);
+  assert.equal(b.daily, 800);
+  assert.equal(b.used, 0);
+  assert.throws(() => distribute(next, d, [0, 0, 0, 0], add(d, 10)));
+  assert.throws(() => distribute(rs, d, [0, 10001, 0, 0], ""));
+});
+test("unreconciled bank balance stays outside budget until confirmed", () => {
+  const date = card.date;
+  const rows = [
+    card,
+    tx("Начальный", 40),
+    row("statement", {
+      date,
+      end: date,
+      account: card.id,
+      closing: "30",
+      opening: "40",
+      diff: 1000,
+    }),
+  ];
+  assert.equal(snapshot(rows, date).free, 0);
+  assert.equal(
+    snapshot(confirmBalance(rows, card.id, date, 3000, false), date).free,
+    3000,
+  );
+});

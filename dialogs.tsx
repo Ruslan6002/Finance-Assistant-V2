@@ -38,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 const kinds: Record<string, [string, LucideIcon, number]> = {
+  setup: ["Настройка счетов", Landmark, 1],
   account: ["Счёт", Landmark, 1],
   fund: ["Фонд", Layers3, 3],
   allocation: ["Распределение", ArrowLeftRight, 0],
@@ -149,11 +150,13 @@ export function Modal({
           <small>
             {mini
               ? "Баланс"
-              : kind === "statement"
-                ? "Выписки и отчёты"
-                : editing
-                  ? "Редактирование"
-                  : "Добавление"}
+              : kind === "setup"
+                ? "Финансы"
+                : kind === "statement"
+                  ? "Выписки и отчёты"
+                  : editing
+                    ? "Редактирование"
+                    : "Добавление"}
           </small>
           <h2 id={id}>
             {kind === "tx" && type && !Object.hasOwn(kinds, type)

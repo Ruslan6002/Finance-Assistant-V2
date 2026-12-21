@@ -384,3 +384,32 @@
 .record:has([name="hold"]) label:has([name="hold"]) {
   grid-column: 1/-1;
 }
+.setupFlow {
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.setupFlow label:not(.toggle) {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.setupFlow .toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.setupFlow .toggle input {
+  flex: none;
+}
+.setupFlow section {
+  background: var(--surface);
+  padding: 14px;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.setupFlow details[open] select {
+  margin-bottom: 10px;
+}

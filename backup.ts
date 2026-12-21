@@ -17,7 +17,7 @@ export async function pack(state: State) {
   const data = JSON.stringify({
     version: 1,
     schema: 1,
-    app: "1.0.0-rc.7",
+    app: "1.0.0-rc.8",
     date: new Date().toISOString(),
     state,
   });
@@ -209,8 +209,16 @@ export async function exportData(rs: Row[], excel: boolean) {
         ]),
     ]),
     sheet("Остатки", [
-      ["Счёт", "Баланс"],
-      ...b.balances.map((a) => [a.name, a.book / 100]),
+      ["Счёт", "Баланс", "Сверка"],
+      ...b.balances.map((a) => [
+        a.name,
+        a.incomplete
+          ? a.reported !== ""
+            ? +a.reported / 100
+            : "Нет данных"
+          : a.book / 100,
+        a.incomplete ? "Не подтверждено" : "",
+      ]),
       ["Фонд", "Резерв"],
       ...b.funds.map((f) => [f.name, f.amount / 100]),
     ]),

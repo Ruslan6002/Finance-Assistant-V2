@@ -261,10 +261,35 @@ export function merge(s: Sheet, rs: Row[]) {
         id: s.hash + "a",
         ...(s.accountKey ? { accountKey: s.accountKey } : {}),
         name: s.name,
-        ...(s.structured && !s.opening ? { unanchored: 1 } : {}),
+        ...(!s.opening &&
+        (s.structured ||
+          s.closing ||
+          (s.identified && /Halyk|Freedom/i.test(s.name)))
+          ? { unanchored: 1 }
+          : {}),
+        imported: 1,
         type: s.kind,
         lock: s.kind === "Депозит" ? 1 : 0,
       }),
+    );
+  }
+  if (s.account && !s.report && s.accountKey) {
+    result = result.map((t) =>
+      t.id !== account
+        ? t
+        : {
+            ...t,
+            aliases: [
+              ...new Set([...String(t.aliases || "").split(","), s.accountKey]),
+            ]
+              .filter(Boolean)
+              .join(","),
+            ...(s.structured &&
+            !s.opening &&
+            !of(rs, "tx").some((r) => move(r, account))
+              ? { unanchored: 1 }
+              : {}),
+          },
     );
   }
   const used = new Set();
@@ -358,9 +383,13 @@ export function reconcile(rs: Row[], s: Row) {
   if (
     !s.closing ||
     !s.account ||
-    (s.notice &&
-      !s.opening &&
-      rs.some((a) => a.id === s.account && a.unanchored) &&
+    (!s.opening &&
+      rs.some(
+        (a) =>
+          a.id === s.account &&
+          a.unanchored &&
+          !(a.confirmedAt && a.confirmedAt <= s.end),
+      ) &&
       !rs.some((t) => t.account === s.account && t.type === "Начальный"))
   )
     return null;
@@ -371,6 +400,12 @@ export function reconcile(rs: Row[], s: Row) {
         t.to === s.account && t.arrival > s.end
           ? 0
           : move(t, String(s.account)),
-    ) - bankMoney(s.closing)
+    ) +
+    Number(
+      rs.find(
+        (a) => a.id === s.account && a.confirmedAt && a.confirmedAt <= s.end,
+      )?.adjustment || 0,
+    ) -
+    bankMoney(s.closing)
   );
 }

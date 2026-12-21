@@ -1,3 +1,4 @@
+import { bankMoney } from "./formats.ts";
 import { debtState } from "./calendar.ts";
 import { safe, sum, of, basic, check, type Row } from "./domain.ts";
 export const plus =
@@ -136,16 +137,50 @@ export function ledger(rs: Row[], date = "9999-12-31") {
   const tx = of(rs, "tx");
   const transit = sum(tx, (t) => (t.to && t.arrival > date ? -t.amount : 0));
   const balances = of(rs, "account").map((a) => {
+    const latest = of(rs, "statement")
+      .filter((s) => s.account === a.id && s.end <= date && s.closing)
+      .sort((a, b) => String(a.end).localeCompare(String(b.end)))
+      .at(-1);
+    const confirmed = !!a.confirmedAt && a.confirmedAt <= date;
+    const review =
+      !!latest &&
+      (!confirmed ||
+        latest.end > a.confirmedAt ||
+        (latest.id !== a.holdSource && latest.end === a.confirmedAt)) &&
+      (!!latest.diff ||
+        (confirmed &&
+          !!a.unanchored &&
+          (!latest.opening ||
+            bankMoney(latest.closing) !==
+              safe(
+                sum(
+                  tx.filter((t) => t.date <= latest.end),
+                  (t) =>
+                    t.to === a.id && t.arrival > latest.end ? 0 : move(t, a.id),
+                ) + Number(a.adjustment),
+              ))));
     const incomplete =
-        !!a.unanchored &&
-        !tx.some((t) => t.account === a.id && t.type === "Начальный"),
+        review ||
+        (!confirmed &&
+          !!a.unanchored &&
+          !tx.some((t) => t.account === a.id && t.type === "Начальный")),
       turnover = sum(tx, (t) =>
         t.to === a.id && t.arrival > date ? 0 : move(t, a.id),
       ),
-      book = incomplete ? 0 : turnover,
-      available = incomplete ? 0 : safe(book - Number(a.hold || 0));
+      reference = latest ? bankMoney(latest.closing) : null,
+      book = incomplete
+        ? 0
+        : safe(turnover + (confirmed ? Number(a.adjustment) : 0)),
+      held =
+        confirmed && a.holdSource === (latest?.id || "") && a.netHold === a.hold
+          ? 0
+          : Number(a.hold || 0),
+      available = incomplete ? 0 : safe(book - held);
     return {
       ...a,
+      source: latest?.id || "",
+      asAt: String(latest?.end || ""),
+      reported: reference ?? "",
       incomplete: Number(incomplete),
       turnover,
       lock: a.lock,

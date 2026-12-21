@@ -126,6 +126,13 @@ export function verify(rs: Row[]) {
     "Есть незакрытый период",
   );
   for (const t of rs) {
+    if (t.k === "account" && t.confirmedAt)
+      check(
+        dateOK(String(t.confirmedAt)) &&
+          Number.isSafeInteger(t.adjustment) &&
+          Number.isSafeInteger(t.netHold),
+        "Ошибка подтверждения остатка",
+      );
     if (t.k === "statement") {
       if (t.closing) bankMoney(t.closing);
       if (t.opening) bankMoney(t.opening);

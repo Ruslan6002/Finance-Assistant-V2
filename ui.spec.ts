@@ -523,3 +523,34 @@ test("Все выбранные файлы сохраняются одной з�
   await upload();
   await expect(p.getByText("Файлы уже загружены")).toBeVisible();
 });
+
+test("Счета, распределение и активация бюджета", async ({ page: p }) => {
+  await p.goto("./");
+  const click = (name: string) =>
+    p.getByRole("button", { name, exact: true }).click();
+  await click("+ Создать счёт");
+  await p.locator("[name=name]").fill("Кошелёк");
+  await click("Сохранить");
+  await click("Доход");
+  await p.locator("[name=amount]").fill("1000");
+  await click("Сохранить");
+  await click("Финансы");
+  await click("Настроить счета");
+  await p.getByLabel("Моё название").fill("Основная");
+  await p
+    .getByLabel("Назначение счёта")
+    .selectOption({ label: "Повседневные расходы" });
+  await click("Далее");
+  await p.getByLabel(/Автомобиль, ₸/).fill("200");
+  await click("Далее");
+  await p
+    .getByLabel("Дата следующей зарплаты")
+    .fill(new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10));
+  await click("Сохранить и активировать");
+  await expect(
+    p.getByText("Счета настроены", { exact: false }).first(),
+  ).toBeVisible();
+  await p.reload();
+  await expect(p.locator("h1")).toContainText("800");
+  await expect(p.getByText("Основная", { exact: false }).first()).toBeVisible();
+});

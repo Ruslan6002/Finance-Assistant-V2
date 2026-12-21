@@ -1,3 +1,5 @@
+import { Setup } from "./setup.tsx";
+import { keys } from "./accounts.ts";
 import {
   advance,
   history,
@@ -227,6 +229,7 @@ function App() {
     [tab, T] = use(0),
     [edit, E] = use<Row | null>(null),
     [busy, B] = use(true),
+    [setup, showSetup] = use(false),
     [ready, readySet] = use(false),
     [failure, fail] = use(""),
     [updating, update] = use(false),
@@ -968,7 +971,7 @@ function App() {
           )
             continue;
           const same = (t: Row) =>
-            s.accountKey ? t.accountKey === s.accountKey : t.name === s.name;
+            s.accountKey ? keys(t).includes(s.accountKey) : t.name === s.name;
           s.account =
             (report
               ? cars.length === 1
@@ -1421,16 +1424,35 @@ function App() {
       </div>
     ));
   }
+  const balanceText = (a: (typeof b.balances)[number]) =>
+    !a.incomplete
+      ? fmt(a.book)
+      : a.reported !== ""
+        ? fmt(+a.reported)
+        : "Изменение баланса за период " + fmt(a.turnover);
+  const setupButton = (
+    <button className="outline" onClick={() => showSetup(true)}>
+      Настроить счета
+    </button>
+  );
   const balances = () =>
     group(
       "account",
       b.balances.map((a) =>
         line(
           find(a.id)!,
-          a.incomplete ? "Оборот " + fmt(a.turnover) : fmt(a.book),
-          a.incomplete
-            ? "Остаток неизвестен"
-            : "Доступно " + fmt(a.available) + (a.lock ? " · защищён" : ""),
+          balanceText(a),
+          [
+            find(a.id)?.archive ? "Архив" : "",
+            find(a.id)?.purpose,
+            a.incomplete
+              ? a.reported !== ""
+                ? "По выписке на " + a.asAt + " · подтвердите"
+                : "Остаток неизвестен"
+              : "Доступно " + fmt(a.available) + (a.lock ? " · защищён" : ""),
+          ]
+            .filter(Boolean)
+            .join(" · "),
         ),
       ),
     );
@@ -1557,14 +1579,24 @@ function App() {
                 <Landmark />
                 Мои счета
               </h2>
+              {accounts.some(
+                (a) =>
+                  !a.archive &&
+                  !a.configured &&
+                  (a.imported || a.accountKey || a.unanchored),
+              ) && setupButton}
               {b.balances
                 .filter((a) => !find(a.id)?.archive)
                 .slice(0, 3)
                 .map((a) =>
                   line(
                     find(a.id)!,
-                    a.incomplete ? "Оборот " + fmt(a.turnover) : fmt(a.book),
-                    find(a.id)?.type,
+                    balanceText(a),
+                    a.incomplete
+                      ? a.reported !== ""
+                        ? "По выписке на " + a.asAt + " · подтвердите"
+                        : "Остаток неизвестен"
+                      : find(a.id)?.purpose || find(a.id)?.type,
                   ),
                 )}
               <button onClick={() => go(2)}>
@@ -2126,6 +2158,7 @@ function App() {
         <div className="columns">
           <section className="stack">
             <h2>Счета и бюджет</h2>
+            {!!accounts.length && setupButton}
             {balances()}
             {group(
               "period",
@@ -3014,11 +3047,13 @@ function App() {
                 {b.balances.map((a) => (
                   <details key={a.id}>
                     <summary>
-                      {a.name} ·{" "}
-                      {a.incomplete ? "Оборот " + fmt(a.turnover) : fmt(a.book)}
+                      {a.name} · {balanceText(a)}
                     </summary>
                     {metric("Блокировки", fmt(Number(find(a.id)?.hold || 0)))}
-                    {metric("Ликвидно", fmt(a.liquid))}
+                    {metric(
+                      "Ликвидно",
+                      a.incomplete ? "Не подтверждено" : fmt(a.liquid),
+                    )}
                     {journal(
                       b.tx.filter(
                         (t) =>
@@ -3286,7 +3321,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.7")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.8")}
         <div className="columns preferences">
           <section>
             <h2>
@@ -3549,6 +3584,9 @@ function App() {
         {notice && notice !== "Офлайн готов" && (
           <aside role="status">
             {notice}{" "}
+            {notice === "Импорт завершён" && !!accounts.length && (
+              <button onClick={() => showSetup(true)}>Начать настройку</button>
+            )}
             {state.rev > 0 && <button onClick={undo}>Отменить запись</button>}
           </aside>
         )}
@@ -3588,6 +3626,23 @@ function App() {
           </button>
         ))}
       </nav>
+      {setup && (
+        <Setup
+          initial={rs}
+          day={day}
+          close={() => showSetup(false)}
+          save={(list) =>
+            save(
+              list.map((t) =>
+                t.k === "account" ? { ...t, configured: 1 } : t,
+              ),
+              "Счета настроены",
+            )
+          }
+          fmt={fmt}
+          busy={busy}
+        />
+      )}
       {edit && editor(edit)}
       {!!sheets.length && importer()}
     </>
