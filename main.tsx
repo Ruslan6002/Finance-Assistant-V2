@@ -126,7 +126,7 @@ const tabs = [
 ];
 const icons = [House, List, Wallet, Car, ChartNoAxesCombined];
 const quick = ["Расход", "Доход", "Перевод", "Заправка"];
-const demo = location.search.includes("demo");
+const demo = new URLSearchParams(location.search).has("demo");
 let day = today();
 const pretty = (n: number) =>
   n.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
@@ -282,9 +282,10 @@ function App() {
       });
     if (import.meta.env.PROD && navigator.serviceWorker)
       navigator.serviceWorker
-        .register("./sw.js")
+        .register("./sw.js", { updateViaCache: "none" })
         .then((r) => {
           V(r);
+          if (r.waiting) U("Есть обновление");
           r.onupdatefound = () => {
             const w = r.installing;
             if (w)
@@ -388,6 +389,7 @@ function App() {
       I([]);
       Z([]);
       U(action);
+      return true;
     } catch (e) {
       error(e);
     } finally {
@@ -1056,6 +1058,17 @@ function App() {
                 <>
                   <p>
                     {p.rows.length} строк · {p.batch.date} — {p.batch.end}
+                    <br />
+                    Новых {p.matches.filter((m) => m.choice === "add").length} ·
+                    Пропущено{" "}
+                    {p.matches.filter((m) => m.choice === "skip").length} ·
+                    Уточнить {p.matches.filter((m) => !m.choice).length}
+                    {typeof next !== "string" && p.batch.closing ? (
+                      <>
+                        <br />
+                        Журнал минус банк {fmt(reconcile(next, p.batch))}
+                      </>
+                    ) : null}
                   </p>
                   {!s.report && (
                     <b>
@@ -1994,8 +2007,8 @@ function App() {
                     "?",
                 )
               ) {
-                save([...rs, ...parts], "Выплата внесена");
-                target.reset();
+                if (await save([...rs, ...parts], "Выплата внесена"))
+                  target.reset();
               }
             } catch (e) {
               error(e);
@@ -2107,6 +2120,7 @@ function App() {
                               (
                                 {
                                   gross: "Заработок",
+                                  business: "ИП после расходов",
                                   net: "Чистый",
                                   target: "План",
                                   reserved: "Резерв",
@@ -3173,10 +3187,10 @@ function App() {
             </details>
             {metric("Расходы", fmt(m.spent))}
             {metric("Авто", fmt(m.auto))}
-            {m.earned > 0 &&
+            {m.personal > 0 &&
               metric(
-                "Доля накоплений",
-                pretty((m.saved / m.earned) * 100) + " %",
+                "Отложено от заработка до удержаний",
+                pretty((m.saved / m.personal) * 100) + " %",
               )}
             {metric("Год при таком темпе", fmt((m.earned - m.spent) * 12))}
             {metric("Накопления", fmt(m.saved))}
@@ -3283,7 +3297,14 @@ function App() {
               onClick={async () => {
                 try {
                   update(true);
-                  await version?.update();
+                  if (!version)
+                    throw Error("Обновления недоступны. Проверьте соединение.");
+                  await version.update();
+                  if (version.installing && !version.waiting) {
+                    update(false);
+                    U("Загружается обновление");
+                    return;
+                  }
                   if (
                     version?.waiting &&
                     (await approve("Обновить приложение?"))

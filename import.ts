@@ -172,23 +172,41 @@ export function preview(s: Sheet, rs: Row[]) {
       ? safe(safe(bankMoney(s.opening) + sum(rows)) - bankMoney(s.closing))
       : null;
   if (diff !== null) batch.diff = diff;
+  // Index both sides of transfers, including delayed arrivals and split originals.
+  const index = new Map<string, Row[]>();
+  function insert(key: string, t: Row) {
+    const list = index.get(key);
+    if (list) list.push(t);
+    else index.set(key, [t]);
+  }
+  for (const t of rs) {
+    if (s.report) {
+      if (t.k === "report" && t.car === account)
+        insert(t.date + "/" + t.end, t);
+    } else if (t.k === "tx" && (t.account === account || t.to === account)) {
+      const incoming = t.to === account;
+      const id = incoming ? t.arrivalId : t.bankId;
+      if (id) insert("id/" + id, t);
+      insert(
+        (incoming ? t.arrival || t.date : t.date) + "/" + move(t, account),
+        t,
+      );
+      if (!incoming && t.original && t.original !== t.amount)
+        insert(t.date + "/" + t.original, t);
+    }
+  }
   const seenBankIds = new Set();
   const matches = rows.map((r) => {
     if (r.bankId) {
       check(!seenBankIds.has(r.bankId), "Повтор ID в файле. Проверьте выписку");
       seenBankIds.add(r.bankId);
     }
-    const candidates = rs.filter(
-      (t) =>
-        r.k === t.k &&
-        (s.report
-          ? t.car === r.car && t.date === r.date && r.end === t.end
-          : (t.account === account && r.bankId && r.bankId === t.bankId) ||
-            (t.to === account && r.bankId && r.bankId === t.arrivalId) ||
-            ((t.to === account ? t.arrival || t.date : t.date) === r.date &&
-              (move(t, account) === r.amount ||
-                (t.account === account && t.original === r.amount)))),
-    );
+    const candidates = [
+      ...new Set([
+        ...(index.get(r.date + "/" + (s.report ? r.end : r.amount)) || []),
+        ...(r.bankId ? index.get("id/" + r.bankId) || [] : []),
+      ]),
+    ];
     const score = (t: Row) =>
       Number(norm(t.name) === norm(r.name)) +
       Number(t.time === r.time) +

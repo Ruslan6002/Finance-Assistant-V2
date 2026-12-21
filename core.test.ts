@@ -266,6 +266,38 @@ test("year with repairs, taxes, late salaries, restore", async () => {
     s.account = card.id;
     a = merge(s, merge(s, a));
     a = (await restore(await pack({ ...empty(), rows: a }))).rows;
+    // Independent check: monthly 30k transfer, 38k purchases, quarterly 10k repair.
+    const checkMonth = snapshot(a, add(date, 26));
+    const taxPaid =
+      Math.min(i, 6) * 5000 + Math.max(0, Math.min(i, 11) - 6) * 6000;
+    const repairs = Math.floor(i / 3) * 10000;
+    const checking = i * 232000 - taxPaid;
+    const deposit = i * 30000 - repairs;
+    const due = i === 12 ? 6000 : 0;
+    assert.deepEqual(
+      [
+        checkMonth.earned,
+        checkMonth.expenses,
+        checkMonth.bills,
+        checkMonth.funds[0].amount,
+        checkMonth.assets,
+        checkMonth.free,
+        checkMonth.capital,
+        ...checkMonth.balances.map((t) => t.book),
+      ].map((v) => v / 100),
+      [
+        i * 300000,
+        i * 38000 + taxPaid + repairs,
+        due,
+        deposit,
+        checking + deposit,
+        checking - due,
+        checking + deposit - due,
+        checking,
+        deposit,
+      ],
+      "Месяц " + i,
+    );
   }
   const b = snapshot(a, "2025-12-31");
   assert.deepEqual(

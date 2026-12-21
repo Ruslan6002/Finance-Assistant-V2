@@ -39,7 +39,11 @@ export function months(rs: Row[], date: string) {
         capital: end.capital,
         liquid: end.liquid,
         personal: sum(
-          list.filter((t) => ["Доход", "Премия"].includes(String(t.type))),
+          list.filter((t) =>
+            ["Доход", "Премия", "Доход ИП", "Расход ИП"].includes(
+              String(t.type),
+            ),
+          ),
         ),
         earned: sum(list, income),
         spent: sum(list, spent),

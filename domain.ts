@@ -10,14 +10,12 @@ export const row = (k: string, x: Partial<Row> = {}): Row => ({
   id: crypto.randomUUID(),
   k,
   name: "",
-  date: today(),
+  date: x.date ?? today(),
   amount: 0,
   ...x,
 });
-export const today = () =>
-  new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Almaty" }).format(
-    new Date(),
-  );
+const almaty = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Almaty" });
+export const today = () => almaty.format(new Date());
 export function check(ok: unknown, msg: string): asserts ok {
   if (!ok) throw Error(msg);
 }

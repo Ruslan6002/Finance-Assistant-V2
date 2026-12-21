@@ -18,8 +18,8 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: test -s dist/sw.js && test -s dist/manifest.webmanifest && test -s dist/apple.png
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run browser
+      - run: npx playwright install --with-deps --only-shell chromium webkit
+      - run: npm run browser -- --workers=2
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'
         with:
