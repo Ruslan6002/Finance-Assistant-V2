@@ -413,3 +413,50 @@
 .setupFlow details[open] select {
   margin-bottom: 10px;
 }
+.helper,
+.helper form,
+.helper label,
+.helper div,
+.helper details,
+.record > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.helper input,
+.helper select,
+.record select,
+.record input[type="date"] {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 16px;
+}
+.helper label,
+.helper small {
+  display: block;
+  margin: 7px 0;
+}
+.helper button {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  min-height: 44px;
+}
+.record:has([name="amount"]) label:has([name="amount"]) {
+  grid-column: 1/-1;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.categoryPicker .chips button {
+  width: auto;
+  min-height: 38px;
+  padding: 5px 9px;
+  font-size: 13px;
+}

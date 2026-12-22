@@ -1,3 +1,5 @@
+import { Assistant } from "./Helper.tsx";
+import { primary, source, forecast } from "./assistant.ts";
 import { PayrollView } from "./payrollView.tsx";
 import { payrollRows, type Payroll } from "./payroll.ts";
 import { digest } from "./files.ts";
@@ -156,8 +158,14 @@ function Picker({
 }) {
   const [q, Q] = use("");
   const [open, O] = use(false);
+  const counts = new Map<string, number>();
+  for (const t of of(rs, "tx"))
+    if (t.cat) counts.set(String(t.cat), (counts.get(String(t.cat)) || 0) + 1);
   const all = [
     ...new Set([
+      ...Array.from(counts.keys()).sort(
+        (a, b) => counts.get(b)! - counts.get(a)!,
+      ),
       ...of(rs, "category")
         .filter((r) => r.star)
         .map((r) => r.name),
@@ -184,6 +192,31 @@ function Picker({
         {value || "Выбрать"}
         <ChevronRight size={17} />
       </button>
+      <div className="chips">
+        {[
+          ...new Set([
+            ...all.filter((v) => counts.has(v)).slice(0, 3),
+            "Продукты",
+            "Кафе",
+            "Связь",
+            "Ремонт авто",
+            "Непредвиденные",
+          ]),
+        ].map((v) => (
+          <button key={v} type="button" onClick={() => pick(v)}>
+            {(
+              {
+                Продукты: "🛒",
+                Кафе: "☕",
+                Связь: "📱",
+                "Ремонт авто": "🔧",
+                Непредвиденные: "⚡",
+              } as Record<string, string>
+            )[v] || "•"}{" "}
+            {v}
+          </button>
+        ))}
+      </div>
       {open && (
         <section>
           <input
@@ -433,14 +466,17 @@ function App() {
         !r.period
       )
         r.period = active.id;
-      r.account =
-        x.account ||
-        accounts.find((a) => !a.archive && a.id === localStorage.last)?.id ||
-        accounts.find((a) => !a.archive)?.id ||
-        "";
+      r.account = x.account || primary(rs)?.id || "";
+      r.time = new Date().toLocaleTimeString("en-GB", {
+        timeZone: "Asia/Almaty",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      if (active && !r.period) r.period = active.id;
       r.full = 1;
       r.car = x.car || cars[0]?.id || "";
-      if (r.type === "Заправка" && !r.fund) r.fund = find(r.car)?.fund || "";
+      if (r.type === "Заправка" && !r.fund)
+        r.fund = find(r.car)?.fund || source(rs, "Топливо");
     }
     if (k === "period") r.rate = 10;
     if (k === "profile") r.rate = 0;
@@ -482,6 +518,23 @@ function App() {
           r.liters = "";
         }
         if (r.bill && !r.fund) r.fund = find(r.bill)?.fund || "";
+        if (
+          r.task &&
+          !(await approve(
+            "Перевод уже выполнен в банке? Внести запись в журнал?",
+          ))
+        )
+          return;
+        check(r.fund !== "?", "Укажите источник средств");
+        if (
+          !exists &&
+          r.amount < 0 &&
+          find(r.account)?.lock &&
+          !r.bill &&
+          !r.task &&
+          !(await approve("Использовать защищённый счёт?"))
+        )
+          return;
         localStorage.last = r.account;
         if (
           r.fund &&
@@ -542,7 +595,27 @@ function App() {
       }
       if (exists && ["account", "fund"].includes(r.k))
         r = history(exists, r, day);
-      const rows = exists ? replace(r) : [...rs, r];
+      let rows = exists ? replace(r) : [...rs, r];
+      if (r.k === "bill" && exists) {
+        const children = new Set([r.id]);
+        for (const x of get("bill"))
+          if (children.has(String(x.previous))) children.add(x.id);
+        rows = rows.filter(
+          (x) =>
+            x.id === r.id ||
+            !children.has(x.id) ||
+            rs.some((y) => y.bill === x.id || y.previous === x.id) ||
+            r.repeat !== "Разово",
+        );
+      }
+      if (r.k === "bill" && r.repeat !== "Разово")
+        rows.push(...expand(rows, String(active?.end || add(day, 32))));
+      if (r.k === "allocation" && r.amount > 0)
+        check(
+          snapshot(rows, day).free >= Math.min(0, b.free),
+          "Недостаточно свободных средств",
+        );
+
       if (r.k === "tx" && r.bill && !rs.some((t) => t.previous === r.bill)) {
         const bill = find(r.bill)!;
         if (
@@ -563,10 +636,17 @@ function App() {
   function editor(r: Row) {
     const existing = find(r.id),
       k = r.k;
+    const simple =
+      k === "tx" &&
+      !existing &&
+      ["Расход", "Доход", "Перевод", "Заправка"].includes(String(r.type));
     const set = (key: string, v: string | number) =>
       E({
         ...r,
         [key]: v,
+        ...(key === "cat" && r.type === "Расход" && !r.bill && !existing
+          ? { fund: source(rs, String(v)) }
+          : {}),
         ...(key === "car" && r.k === "tx"
           ? { fund: find(v)?.[r.type === "ТО" ? "maintenance" : "fund"] || "" }
           : {}),
@@ -602,202 +682,258 @@ function App() {
         }
       >
         <form id="record" className="record" onSubmit={submit}>
-          {schema[k].split(" ").map((key) => {
-            if (
-              k === "tx" &&
-              ((key === "service" && r.type !== "ТО") ||
-                (key === "report" &&
-                  !["Топливо +", "Амортизация +"].includes(String(r.type))) ||
-                (key === "loan" &&
-                  !["Погашение", "Возврат займа"].includes(String(r.type))) ||
-                (["arrival", "to"].includes(key) && r.type !== "Перевод") ||
-                (["car", "km", "liters", "full"].includes(key) &&
-                  !(
-                    r.type === "Заправка" ||
-                    (r.type === "ТО" && ["car", "km"].includes(key))
-                  )))
-            )
-              return null;
-            if (key === "cat")
+          {(simple
+            ? "amount account to cat car km liters full fund note type date time name party owner period bill loan report arrival service"
+            : schema[k]
+          )
+            .split(" ")
+            .map((key) => {
+              if (
+                simple &&
+                [
+                  "type",
+                  "date",
+                  "time",
+                  "name",
+                  "party",
+                  "owner",
+                  "period",
+                  "bill",
+                  "loan",
+                  "report",
+                  "arrival",
+                  "service",
+                ].includes(key) &&
+                !r.more
+              )
+                return null;
+              if (
+                simple &&
+                ["Перевод", "Доход"].includes(String(r.type)) &&
+                key === "fund" &&
+                !r.more
+              )
+                return null;
+              if (simple && r.type === "Перевод" && key === "cat") return null;
+              if (
+                k === "tx" &&
+                ((key === "service" && r.type !== "ТО") ||
+                  (key === "report" &&
+                    !["Топливо +", "Амортизация +"].includes(String(r.type))) ||
+                  (key === "loan" &&
+                    !["Погашение", "Возврат займа"].includes(String(r.type))) ||
+                  (["arrival", "to"].includes(key) && r.type !== "Перевод") ||
+                  (["car", "km", "liters", "full"].includes(key) &&
+                    !(
+                      r.type === "Заправка" ||
+                      (r.type === "ТО" && ["car", "km"].includes(key))
+                    )))
+              )
+                return null;
+              if (key === "cat")
+                return (
+                  <Picker
+                    key={key}
+                    rs={rs}
+                    value={String(r.cat || "")}
+                    set={(v) => set("cat", v)}
+                  />
+                );
+              const label =
+                (
+                  {
+                    period: {
+                      end: "Следующая зарплата",
+                      rate: "Накопления, %",
+                      fund: "Фонд накоплений",
+                    },
+                    report: {
+                      km: "Рабочий пробег, км",
+                      rate: "Норма, л/100 км",
+                    },
+                    profile: { amount: "Фиксированно, ₸" },
+                    tx: {
+                      name: "Описание",
+                      fund: "Источник средств",
+                      note: "Комментарий",
+                    },
+                    rule: { name: "Точное описание" },
+                    allocation: { amount: "Пополнение (+) или снятие (−), ₸" },
+                  } as Record<string, Record<string, string>>
+                )[k]?.[key] || labels[key];
+              const linked = [
+                  "account",
+                  "to",
+                  "report",
+                  "loan",
+                  "maintenance",
+                  "car",
+                  "bill",
+                  "period",
+                  "fund",
+                ].includes(key),
+                options = opts[key === "type" ? k : key];
+              const val = String(r[key] ?? "");
+              const required =
+                ["date", "type"].includes(key) ||
+                (key === "name" && !["tx", "report"].includes(k)) ||
+                (k === "tx" &&
+                  ["amount", "account", "to", "car", "km", "liters"].includes(
+                    key,
+                  ));
               return (
-                <Picker
+                <label
                   key={key}
-                  rs={rs}
-                  value={String(r.cat || "")}
-                  set={(v) => set("cat", v)}
-                />
-              );
-            const label =
-              (
-                {
-                  period: {
-                    end: "Следующая зарплата",
-                    rate: "Накопления, %",
-                    fund: "Фонд накоплений",
-                  },
-                  report: { km: "Рабочий пробег, км", rate: "Норма, л/100 км" },
-                  profile: { amount: "Фиксированно, ₸" },
-                  tx: { name: "Описание" },
-                  rule: { name: "Точное описание" },
-                  allocation: { amount: "Пополнение (+) или снятие (−), ₸" },
-                } as Record<string, Record<string, string>>
-              )[k]?.[key] || labels[key];
-            const linked = [
-                "account",
-                "to",
-                "report",
-                "loan",
-                "maintenance",
-                "car",
-                "bill",
-                "period",
-                "fund",
-              ].includes(key),
-              options = opts[key === "type" ? k : key];
-            const val = String(r[key] ?? "");
-            const required =
-              ["date", "type"].includes(key) ||
-              (key === "name" && !["tx", "report"].includes(k)) ||
-              (k === "tx" &&
-                ["amount", "account", "to", "car", "km", "liters"].includes(
-                  key,
-                ));
-            return (
-              <label
-                key={key}
-                className={
-                  flags.includes(key)
-                    ? "toggle full"
-                    : [
-                          "name",
-                          "hold",
-                          "note",
-                          "account",
-                          "to",
-                          "party",
-                          "owner",
-                          "fund",
-                          "bill",
-                          "period",
-                          "loan",
-                          "car",
-                          "report",
-                          "maintenance",
-                        ].includes(key)
-                      ? "full"
-                      : ""
-                }
-              >
-                <span className="caption">
-                  <FieldIcon field={key} />
-                  {label}
-                  {required && <i aria-hidden>*</i>}
-                </span>
-                {flags.includes(key) ? (
-                  <input
-                    type="checkbox"
-                    checked={!!r[key]}
-                    onChange={(e) => set(key, +e.target.checked)}
-                  />
-                ) : linked || options ? (
-                  <select
-                    required={required}
-                    name={key}
-                    value={val}
-                    onChange={(e) => set(key, e.target.value)}
-                  >
-                    <option value="">—</option>
-                    {linked
-                      ? get(
-                          key === "maintenance"
-                            ? "fund"
-                            : key === "loan"
-                              ? "tx"
-                              : key === "to"
-                                ? "account"
-                                : key,
-                        )
-                          .filter(
-                            (a) =>
-                              key !== "loan" ||
-                              [
-                                "Заём",
-                                "Выдача",
-                                "Рассрочка",
-                                "Кредит",
-                              ].includes(String(a.type)),
+                  className={
+                    flags.includes(key)
+                      ? "toggle full"
+                      : [
+                            "name",
+                            "hold",
+                            "note",
+                            "account",
+                            "to",
+                            "party",
+                            "owner",
+                            "fund",
+                            "bill",
+                            "period",
+                            "loan",
+                            "car",
+                            "report",
+                            "maintenance",
+                          ].includes(key)
+                        ? "full"
+                        : ""
+                  }
+                >
+                  <span className="caption">
+                    <FieldIcon field={key} />
+                    {label}
+                    {required && <i aria-hidden>*</i>}
+                  </span>
+                  {flags.includes(key) ? (
+                    <input
+                      type="checkbox"
+                      checked={!!r[key]}
+                      onChange={(e) => set(key, +e.target.checked)}
+                    />
+                  ) : linked || options ? (
+                    <select
+                      required={required}
+                      name={key}
+                      value={val}
+                      onChange={(e) => set(key, e.target.value)}
+                    >
+                      <option value="">
+                        {key === "fund" && k === "tx"
+                          ? "Повседневный бюджет"
+                          : "—"}
+                      </option>
+                      {key === "fund" && val === "?" && (
+                        <option value="?">Какой фонд использовать?</option>
+                      )}
+                      {linked
+                        ? get(
+                            key === "maintenance"
+                              ? "fund"
+                              : key === "loan"
+                                ? "tx"
+                                : key === "to"
+                                  ? "account"
+                                  : key,
                           )
-                          .filter((a) => !a.archive || a.id === val)
-                          .map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name || a.type || name(a.car)}{" "}
-                              {["report", "loan"].includes(key)
-                                ? a.date +
-                                  " " +
-                                  (key === "loan" ? fmt(a.amount) : a.end)
-                                : ""}{" "}
-                              {key === "bill"
-                                ? a.date + " " + fmt(a.amount)
-                                : ""}
-                            </option>
-                          ))
-                      : options.map((o) => <option key={o}>{o}</option>)}
-                  </select>
-                ) : (
-                  <input
-                    placeholder={
-                      money.includes(key)
-                        ? "0,00"
-                        : key === "note"
-                          ? "Необязательно"
-                          : key === "name"
-                            ? k === "tx"
-                              ? "Например, продукты"
-                              : "Введите название"
-                            : undefined
-                    }
-                    name={key}
-                    required={required}
-                    type={
-                      privacy &&
-                      (money.includes(key) ||
-                        [
-                          "paid",
-                          "accrued",
-                          "price",
-                          "wear",
-                          "received",
-                        ].includes(key))
-                        ? "password"
-                        : dates.includes(key)
-                          ? "date"
-                          : key === "time"
-                            ? "time"
-                            : "text"
-                    }
-                    inputMode={
-                      money.includes(key) || numbers.includes(key)
-                        ? "decimal"
-                        : "text"
-                    }
-                    defaultValue={
-                      money.includes(key)
-                        ? r[key]
-                          ? String(
-                              (key === "amount" &&
-                              k === "tx" &&
-                              debit(String(r.type))
-                                ? Math.abs(+val)
-                                : +val) / 100,
+                            .filter(
+                              (a) =>
+                                key !== "loan" ||
+                                [
+                                  "Заём",
+                                  "Выдача",
+                                  "Рассрочка",
+                                  "Кредит",
+                                ].includes(String(a.type)),
                             )
-                          : ""
-                        : val
-                    }
-                  />
-                )}
-              </label>
-            );
-          })}
+                            .filter((a) => !a.archive || a.id === val)
+                            .map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name || a.type || name(a.car)}{" "}
+                                {["report", "loan"].includes(key)
+                                  ? a.date +
+                                    " " +
+                                    (key === "loan" ? fmt(a.amount) : a.end)
+                                  : ""}{" "}
+                                {key === "bill"
+                                  ? a.date + " " + fmt(a.amount)
+                                  : ""}
+                              </option>
+                            ))
+                        : options.map((o) => <option key={o}>{o}</option>)}
+                    </select>
+                  ) : (
+                    <input
+                      autoFocus={simple && key === "amount"}
+                      placeholder={
+                        money.includes(key)
+                          ? "0,00"
+                          : key === "note"
+                            ? "Необязательно"
+                            : key === "name"
+                              ? k === "tx"
+                                ? "Например, продукты"
+                                : "Введите название"
+                              : undefined
+                      }
+                      name={key}
+                      required={required}
+                      type={
+                        privacy &&
+                        (money.includes(key) ||
+                          [
+                            "paid",
+                            "accrued",
+                            "price",
+                            "wear",
+                            "received",
+                          ].includes(key))
+                          ? "password"
+                          : dates.includes(key)
+                            ? "date"
+                            : key === "time"
+                              ? "time"
+                              : "text"
+                      }
+                      inputMode={
+                        money.includes(key) || numbers.includes(key)
+                          ? "decimal"
+                          : "text"
+                      }
+                      defaultValue={
+                        money.includes(key)
+                          ? r[key]
+                            ? String(
+                                (key === "amount" &&
+                                k === "tx" &&
+                                debit(String(r.type))
+                                  ? Math.abs(+val)
+                                  : +val) / 100,
+                              )
+                            : ""
+                          : val
+                      }
+                    />
+                  )}
+                </label>
+              );
+            })}
+          {simple && (
+            <button
+              type="button"
+              className="full"
+              onClick={() => set("more", 1)}
+            >
+              {r.more ? "Все поля" : "Дополнительно"}
+            </button>
+          )}
           {k === "period" && (
             <p>
               <Info size={18} /> Укажите только не удержанные суммы. Для
@@ -1522,6 +1658,11 @@ function App() {
     return (
       <div key={r.id}>
         {line(r, fmt(f.amount), "Покрыто депозитом " + fmt(f.covered))}
+        <small>
+          {name(f.account) || primary(rs)?.name || "Общие средства"} · цель{" "}
+          {r.target ? fmt(+r.target) : "не задана"} · не хватает{" "}
+          {fmt(Math.max(0, Number(r.target || 0) - f.amount))}
+        </small>
         {!!r.target && (
           <>
             <progress value={Math.max(0, f.amount)} max={+r.target} />
@@ -1578,6 +1719,11 @@ function App() {
       </div>
     );
   });
+  const helper = (home = false) => (
+    <Assistant
+      {...{ rs, day, fmt, save, open, go, home, upload: home ? null : file() }}
+    />
+  );
   function home() {
     return (
       <>
@@ -1618,6 +1764,7 @@ function App() {
               ),
             )}
           </div>
+          {!!accounts.length && helper(true)}
           {!accounts.length ? (
             <section className="welcome">
               <div className="plastic" aria-hidden="true">
@@ -2267,6 +2414,7 @@ function App() {
           fmt(b.liquid),
           "Обязательства · " + fmt(b.bills),
         )}
+        {helper()}
         <div className="columns">
           <section className="stack">
             <h2>Счета и бюджет</h2>
@@ -3114,6 +3262,29 @@ function App() {
               )}
               <details>
                 <summary>Покупки и потребление</summary>
+                {cars.length === 1 &&
+                  (() => {
+                    const v = forecast(rs, day)!;
+                    return (
+                      <>
+                        <p>
+                          Капитал авто {fmt(v.capital)} · до цели ТО{" "}
+                          {fmt(Math.max(0, v.oil.target - v.capital))}
+                        </p>
+                        <p>
+                          Прогноз с заменами масла при постоянном пробеге и
+                          компенсации
+                        </p>
+                        {v.growth.map((n, i) =>
+                          metric([3, 6, 12][i] + " мес.", fmt(n)),
+                        )}
+                        <small>
+                          Укажите месячный пробег. Свыше 2 000 рабочих км нужна
+                          ставка.
+                        </small>
+                      </>
+                    );
+                  })()}
                 <p>
                   Для интервалов между месяцами расход распределён по дням. Без
                   завершённого интервала потребление неизвестно.
@@ -3598,7 +3769,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.10")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.1.0-rc.1")}
         <div className="columns preferences">
           <section>
             <h2>
@@ -3912,7 +4083,11 @@ function App() {
           rs={rs}
           fmt={fmt}
           close={() => pay(undefined)}
-          save={(rows) => save(rows, "Зарплата сверена")}
+          save={async (rows) => {
+            const ok = await save(rows, "Зарплата сверена");
+            if (ok) go(2);
+            return ok;
+          }}
         />
       )}
       {setup && (
