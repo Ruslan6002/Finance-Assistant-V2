@@ -292,13 +292,27 @@ export function suggested(
     "Проверьте проценты и платежи",
   );
   const b = snapshot(rs, day);
+  const periods = of(rs, "period");
+  const closed = new Set(periods.filter((p) => p.closed).map((p) => p.id));
+  const boundary =
+    periods
+      .map((p) => String(p.closed || ""))
+      .filter((d) => dateOK(d) && d <= day)
+      .sort()
+      .at(-1) || "";
+  const current = b.tx.filter(
+    (t) => t.date >= boundary && !closed.has(String(t.period)),
+  );
   const last = of(rs, "statement")
-    .filter((s) => s.payroll && s.date <= day)
+    .filter(
+      (s) =>
+        s.payroll && s.date <= day && current.some((t) => t.id === s.payroll),
+    )
     .sort((a, b) => a.date.localeCompare(b.date))
     .at(-1);
-  const active = of(rs, "period").find((p) => !p.closed && p.date <= day);
+  const active = periods.find((p) => !p.closed && p.date <= day);
   const start = active?.date || last?.date || day.slice(0, 7) + "-01";
-  const receipts = b.tx.filter(
+  const receipts = current.filter(
     (t) =>
       t.date >= start ||
       (last && (t.id === last.payroll || t.partOf === last.payroll)),
@@ -328,7 +342,9 @@ export function suggested(
   const auto = sum(receipts.filter((t) => t.type === "Амортизация +"));
   const fuel = sum(receipts.filter((t) => t.type === "Топливо +"));
   return reserveTypes.map((type, i) => {
-    const f = b.funds.find((x) => x.type === type);
+    const matching = b.funds.filter((x) => x.type === type);
+    if (matching.length > 1) return 0;
+    const f = matching[0];
     const target = Math.max(
       [tax, savings, auto, 0, fuel, oil][i],
       Number(rs.find((x) => x.id === f?.id)?.target || 0),
@@ -337,7 +353,13 @@ export function suggested(
       i < 2
         ? sum(
             of(rs, "allocation").filter(
-              (x) => x.fund === f?.id && x.date >= start && x.date <= day,
+              (x) =>
+                f &&
+                x.fund === f.id &&
+                !closed.has(String(x.period)) &&
+                x.date >= (last && last.date < start ? last.date : start) &&
+                x.date >= boundary &&
+                x.date <= day,
             ),
           )
         : Number(f?.amount || 0);

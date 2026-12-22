@@ -3598,7 +3598,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.9")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.10")}
         <div className="columns preferences">
           <section>
             <h2>

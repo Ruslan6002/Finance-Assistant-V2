@@ -18,7 +18,7 @@ export async function pack(state: State) {
   const data = JSON.stringify({
     version: 1,
     schema: 1,
-    app: "1.0.0-rc.9",
+    app: "1.0.0-rc.10",
     date: new Date().toISOString(),
     state,
   });

@@ -422,7 +422,15 @@ export function Setup({
               </button>
             </details>
             {reserveTypes.map((type, i) => {
-              const existing = b.funds.find((f) => f.type === type);
+              const funds = b.funds.filter((f) => f.type === type);
+              if (funds.length > 1)
+                return (
+                  <p key={type}>
+                    {reserveNames[i]} · несколько фондов. Выберите нужный в
+                    разделе «Финансы» и пополните вручную.
+                  </p>
+                );
+              const existing = funds[0];
               const matches = accounts.filter(
                 (x) => x.purpose === reserveNames[i] && x.lock && !x.archive,
               );

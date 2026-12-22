@@ -1188,3 +1188,39 @@ test("personal KZT contract keeps a separate fee and embedded fee", () => {
   assert.equal(b.assets, 3600);
   assert.equal(b.expenses, 200);
 });
+test("closed payroll never funds a new cycle, including late activation", () => {
+  const date = "2025-01-15",
+    day = "2025-02-16";
+  const old = tx("Доход", 1000, { date });
+  const rows = [
+    card,
+    old,
+    row("statement", { date, payroll: old.id }),
+    row("period", { date, closed: "2025-02-14" }),
+    row("period", { date: "2025-02-15" }),
+  ];
+  assert.equal(suggested(rows, day, 0, 0, 10)[1], 0);
+  const fresh = tx("Доход", 2000, { date: "2025-02-14" });
+  rows.push(fresh, row("statement", { date: fresh.date, payroll: fresh.id }));
+  assert.equal(suggested(rows, day, 0, 0, 10)[1], 20000);
+  const allocated = distribute(rows, fresh.date, [0, 20000], "");
+  assert.equal(suggested(allocated, day, 0, 0, 10)[1], 0);
+});
+test("ambiguous funds require explicit selection and keep their combined reserve", () => {
+  const f = row("fund", { type: "Накопления" }),
+    g = row("fund", { type: "Накопления" });
+  const rows = [
+    card,
+    tx("Доход", 1000),
+    f,
+    g,
+    row("allocation", { fund: f.id, amount: 1000 }),
+    row("allocation", { fund: g.id, amount: 2000 }),
+  ];
+  assert.equal(snapshot(rows, card.date).free, 97000);
+  assert.equal(suggested(rows, card.date, 0, 0, 10)[1], 0);
+  assert.throws(
+    () => distribute(rows, card.date, [0, 7000], ""),
+    /Несколько фондов/,
+  );
+});

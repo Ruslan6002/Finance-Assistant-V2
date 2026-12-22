@@ -1,6 +1,6 @@
 {
   "name": "finance-assistant",
-  "version": "1.0.0-rc.9",
+  "version": "1.0.0-rc.10",
   "description": "",
   "scripts": {
     "test": "node --test core.test.ts",
