@@ -19,6 +19,7 @@ export const labels: Record<string, string> = {
   loan: "Исходный заём",
   report: "Рабочий отчёт",
   arrival: "Дата зачисления",
+  tags: "Категории через запятую",
   name: "Название",
   date: "Дата",
   end: "Конец периода",
@@ -77,11 +78,11 @@ export const labels: Record<string, string> = {
 export const schema: Record<string, string> = {
   account: "name type hold lock archive note",
   tx: "type amount account to arrival date time cat name party owner period bill loan report fund car service km liters full note",
-  fund: "name type account target end monthly rate note",
+  fund: "name type tags account target end monthly rate note",
   allocation: "fund amount date period note",
   period:
     "name date end rate required tax fund includeFuel future expected note",
-  bill: "name amount start date repeat end fund loan account note",
+  bill: "name cat amount start date repeat end fund loan account note",
   profile: "name type date end rate amount repeat fund source checked note",
   car: "name year engine fuel km interval oil oilCost work personal plan fund maintenance nextService note",
   report: "car date end km rate price accrued paid wear received note",
