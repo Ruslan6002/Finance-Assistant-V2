@@ -38,6 +38,7 @@ export const labels: Record<string, string> = {
   liters: "Литры",
   full: "Полный бак",
   note: "Комментарий",
+  oilCost: "Стоимость замены масла, ₸",
   hold: "Заблокировано, ₸",
   lock: "Исключить из ликвидных",
   archive: "В архиве",
@@ -82,7 +83,7 @@ export const schema: Record<string, string> = {
     "name date end rate required tax fund includeFuel future expected note",
   bill: "name amount start date repeat end fund loan account note",
   profile: "name type date end rate amount repeat fund source checked note",
-  car: "name year engine fuel km interval oil work personal plan fund maintenance nextService note",
+  car: "name year engine fuel km interval oil oilCost work personal plan fund maintenance nextService note",
   report: "car date end km rate price accrued paid wear received note",
   rule: "name party account direction type cat",
   category: "name star",
@@ -104,7 +105,7 @@ export const opts: Record<string, string[]> = {
   account: "Карта|Наличные|Депозит|ИП|Налоговый|Авто|Аварийный|Другой".split(
     "|",
   ),
-  fund: "Накопления|Налоговый|Аварийный|Авто|Топливо|Обязательства|Повседневный|Другой".split(
+  fund: "Накопления|Налоговый|Аварийный|Авто|Топливо|Обслуживание|Обязательства|Повседневный|Другой".split(
     "|",
   ),
   profile: "ИП ОУР|Самозанятость|Свой|Без ИП".split("|"),
@@ -112,7 +113,9 @@ export const opts: Record<string, string[]> = {
   direction: ["Списание", "Поступление"],
 };
 export const money =
-  "amount hold target monthly required tax future expected plan".split(" ");
+  "amount oilCost hold target monthly required tax future expected plan".split(
+    " ",
+  );
 export const numbers =
   "km liters year interval oil rate price accrued paid wear received work personal nextService".split(
     " ",
@@ -134,6 +137,36 @@ export function verify(rs: Row[]) {
         "Ошибка подтверждения остатка",
       );
     if (t.k === "statement") {
+      if (t.debts) {
+        const entries = JSON.parse(String(t.debts));
+        check(
+          Array.isArray(entries) &&
+            entries.every(
+              (x) =>
+                Number.isSafeInteger(x.balance) &&
+                x.balance > 0 &&
+                typeof x.contract === "string",
+            ) &&
+            (!t.dueDate || dateOK(String(t.dueDate))) &&
+            Number.isSafeInteger(t.dueAmount ?? 0) &&
+            +(t.dueAmount ?? 0) >= 0,
+          "Неверная справка",
+        );
+      }
+      if (t.pending) {
+        const entries = JSON.parse(String(t.pending));
+        check(
+          Array.isArray(entries) &&
+            entries.every(
+              (x) =>
+                Array.isArray(x) &&
+                dateOK(x[0]) &&
+                bankMoney(x[1]) < 0 &&
+                typeof x[2] === "string",
+            ),
+          "Неверные блокировки",
+        );
+      }
       if (t.closing) bankMoney(t.closing);
       if (t.opening) bankMoney(t.opening);
     }

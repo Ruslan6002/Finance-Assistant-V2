@@ -32,11 +32,24 @@ export function pairs(rs: Row[]) {
             u.amount > 0 &&
             (t.structured || u.structured
               ? t.date === u.date &&
-                ((t.route === "own" &&
-                  u.route === "own" &&
+                ((t.route === "creditOut" &&
+                  u.route === "creditIn" &&
                   t.amount === -u.amount) ||
+                  (t.route === "toDeposit" &&
+                    u.route === "deposit" &&
+                    t.amount === -u.amount) ||
+                  (t.route === "transfer" &&
+                    t.nominal &&
+                    +t.nominal === -u.amount &&
+                    -t.amount >= u.amount &&
+                    (u.route === "cardIn" ||
+                      /с карты другого банка/i.test(u.name))) ||
+                  (t.route === "own" &&
+                    u.route === "own" &&
+                    t.amount === -u.amount) ||
                   (t.route === "ip" &&
                     u.route === "onlb" &&
+                    (!t.rrn || !u.rrn || t.rrn === u.rrn) &&
                     t.amount === -u.amount) ||
                   (u.card &&
                     t.route === "card" + u.card &&
@@ -57,7 +70,9 @@ export function pairs(rs: Row[]) {
 export function link(rs: Row[], t: Row, u: Row) {
   const fee = -t.amount - u.amount;
   check(
-    fee === 0 || (fee > 0 && u.card && t.route === "card" + u.card),
+    fee === 0 ||
+      (fee > 0 && t.route === "transfer" && t.nominal === -u.amount) ||
+      (fee > 0 && u.card && t.route === "card" + u.card),
     "Проверьте разницу перевода",
   );
   const list = fee
@@ -82,6 +97,7 @@ export function link(rs: Row[], t: Row, u: Row) {
         ? {
             ...r,
             ...(fee ? { original: t.amount, amount: -u.amount } : {}),
+            creditTransfer: Number(u.route === "creditIn"),
             type: "Перевод",
             to: u.account,
             arrival: u.date > t.date ? u.date : t.date,

@@ -6,12 +6,14 @@ export const plus =
 export const minus = "Расход|Расход ИП|Комиссия|Обязательный|Налог|Заправка|ТО";
 export const types = (
   minus +
-  "|Перевод|" +
+  "|Платёж кредита|Перевод|" +
   plus +
   "|Возврат покупки|Чужие|Возврат чужих|Заём|Выдача|Возврат займа|Погашение|Кредит|Рассрочка|Коррекция|Начальный|Неясно"
 ).split("|");
 export const debit = (t: string) =>
-  (minus + "|Перевод|Возврат чужих|Выдача|Погашение").split("|").includes(t);
+  (minus + "|Платёж кредита|Перевод|Возврат чужих|Выдача|Погашение")
+    .split("|")
+    .includes(t);
 export const income = (r: Row) =>
   plus.split("|").includes(String(r.type)) ? r.amount : 0;
 export const spent = (r: Row) =>
@@ -161,11 +163,15 @@ export function ledger(rs: Row[], date = "9999-12-31") {
               ))));
     const incomplete =
         review ||
+        (!confirmed && !!a.needsReview) ||
         (!confirmed &&
           !!a.unanchored &&
           !tx.some((t) => t.account === a.id && t.type === "Начальный")),
       turnover = sum(tx, (t) =>
-        t.to === a.id && t.arrival > date ? 0 : move(t, a.id),
+        (latest && t.pendingBatch === latest.id && t.account === a.id) ||
+        (t.to === a.id && t.arrival > date)
+          ? 0
+          : move(t, a.id),
       ),
       reference = latest ? bankMoney(latest.closing) : null,
       book = incomplete
@@ -190,7 +196,15 @@ export function ledger(rs: Row[], date = "9999-12-31") {
       liquid: a.lock ? Math.min(0, available) : available,
     };
   });
-  const other = Math.max(0, sum(tx, foreign));
+  const held = (r: Row) =>
+    r.type === "Неясно" && (r.batch || r.historical || r.route)
+      ? 0
+      : foreign(r);
+  const other = Math.max(0, sum(tx, held));
+  const unresolved = sum(
+    tx.filter((r) => r.type === "Неясно" && r.amount > 0 && !held(r)),
+  );
+
   const missing = new Set(
     balances.filter((a) => a.incomplete).map((a) => a.id),
   );
@@ -198,7 +212,7 @@ export function ledger(rs: Row[], date = "9999-12-31") {
     0,
     sum(
       tx.filter((t) => !missing.has(String(t.account))),
-      foreign,
+      held,
     ),
   );
   for (const a of balances.filter((a) => a.lock)) {
@@ -209,7 +223,7 @@ export function ledger(rs: Row[], date = "9999-12-31") {
         0,
         sum(
           tx.filter((t) => t.account === a.id),
-          foreign,
+          held,
         ),
       ),
     );
@@ -231,6 +245,7 @@ export function ledger(rs: Row[], date = "9999-12-31") {
   return {
     tx,
     balances,
+    unresolved,
     other,
     debt,
     transit,

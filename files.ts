@@ -125,6 +125,7 @@ export async function read(f: File, report = false) {
       sheet.accountKey = await digest(new TextEncoder().encode(iban).buffer);
     sheet.name = "Kaspi Gold" + (iban ? " •• " + iban.slice(-4) : "");
   }
+  sheet.gold = gold;
   sheet.card = card;
   return [sheet];
 }

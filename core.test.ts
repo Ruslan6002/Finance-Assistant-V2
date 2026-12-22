@@ -926,3 +926,265 @@ test("unreconciled bank balance stays outside budget until confirmed", () => {
     3000,
   );
 });
+
+import { migrateHistory, legacyV1 } from "./migration.ts";
+import { payrollBreakdown, attachPayroll } from "./payroll.ts";
+import { creditState } from "./credit.ts";
+import { oilPlan } from "./vehicle.ts";
+import { suggested } from "./accounts.ts";
+test("restoring an unmarked period does not charge old spending and unknown receipts twice", () => {
+  const p = row("period", { end: add(card.date, 3), rate: 10 });
+  const state = migrateHistory({
+    rows: [
+      card,
+      p,
+      tx("Неясно", 210),
+      tx("Расход", -100),
+      tx("Чужие", 10),
+      tx("Возврат чужих", -10),
+    ],
+    log: [],
+    rev: 2,
+  });
+  const z = budget(state.rows, card.date, of(state.rows, "period")[0]);
+  assert.deepEqual([z.used, z.free, z.left], [0, 11000, 3667]);
+  assert.equal(migrateHistory(state), state);
+});
+test("payroll links to bank receipt without increasing balance", () => {
+  const p = {
+    month: "2025-05",
+    who: "Example",
+    price: "200",
+    km: 15,
+    base: 90000,
+    kpi: 20030,
+    comp: 40000,
+    advance: 0,
+    deduct: 0,
+    gross: 150030,
+    total: 150030,
+  };
+  assert.deepEqual(payrollBreakdown(p, "10", "200"), {
+    fuel: 30000,
+    wear: 10000,
+    delta: 0,
+  });
+  const t = tx("Доход ИП", 1500);
+  const list = attachPayroll(
+    [card, t],
+    p,
+    "pay",
+    t,
+    10000,
+    30000,
+    10000,
+    p.month,
+    "10",
+    "200",
+    "",
+  );
+  verify(list);
+  assert.equal(ledger(list).assets, 150000);
+  assert.equal(ledger(list).other, 10000);
+  assert.equal(of(list, "statement")[0].difference, 30);
+  assert.throws(() =>
+    attachPayroll(list, p, "pay", t, 0, 0, 0, p.month, "10", "200", ""),
+  );
+  assert.equal(ledger([...list, tx("Возврат чужих", -100)]).other, 0);
+});
+test("debt snapshot keeps two contracts on the same day and avoids repeated coverage", () => {
+  const d = row("statement", {
+    date: "2025-02-20",
+    debts: JSON.stringify([
+      { contract: "A", balance: 50000 },
+      { contract: "B", balance: 30000 },
+    ]),
+    dueAmount: 5000,
+  });
+  const a = creditState([d], d.date, 5000);
+  assert.deepEqual([a.remaining, a.next, a.extra], [80000, "2025-03-10", 0]);
+  assert.equal(creditState([d], d.date, 2000).extra, 3000);
+});
+test("oil cycle resets after service", () => {
+  const c = row("car", { interval: 5000, oilCost: 200000, nextService: 50000 });
+  assert.equal(oilPlan(c, [], 49000).left, 1000);
+  assert.deepEqual(
+    oilPlan(c, [row("tx", { service: "Масло", km: 50000 })], 50000),
+    { left: 5000, next: 55000, target: 0 },
+  );
+});
+test("savings exclude compensation and protected allocations", () => {
+  const a = [
+    card,
+    tx("Доход ИП", 500),
+    tx("Амортизация +", 20),
+    tx("Топливо +", 40),
+  ];
+  assert.deepEqual(
+    suggested(a, card.date, 10, 5000, 10),
+    [5000, 4000, 2000, 0, 4000, 0],
+  );
+  const z = distribute(a, card.date, [5000, 4000, 2000, 0, 4000, 0], "");
+  assert.deepEqual(suggested(z, card.date, 10, 5000, 10), [0, 0, 0, 0, 0, 0]);
+});
+test("authorization and posted fuel keep one fill", () => {
+  const s = parse(
+    [
+      ["date", "amount", "name"],
+      [card.date, "-80", "Покупка TEST"],
+    ],
+    "posted",
+  );
+  s.account = card.id;
+  const t = tx("Заправка", -80, {
+    name: "TEST",
+    pendingBatch: "prior",
+    liters: 2,
+    km: 120,
+  });
+  const list = merge(s, [card, t]);
+  assert.equal(of(list, "tx").length, 1);
+  assert.equal(of(list, "tx")[0].pendingBatch, "");
+  assert.equal(ledger(list).expenses, 8000);
+});
+test("legacy transfer and original fields survive migration", () => {
+  const v = legacyV1({
+    version: 1,
+    rev: 0,
+    settings: {},
+    accounts: [
+      { ...card, name: "A", start: card.date },
+      { ...dep, name: "B", start: card.date },
+    ],
+    rows: [tx("Перевод", -25, { to: dep.id })],
+  });
+  assert.equal(ledger(v.rows).assets, 0);
+  assert.equal(of(v.rows, "tx").length, 1);
+});
+test("identical source rows retain occurrence numbers on overlapping imports", () => {
+  const lines = [
+    ["date", "amount", "name"],
+    [card.date, "-1", "Shop"],
+    [card.date, "-1", "Shop"],
+  ];
+  const s = { ...parse(lines, "one"), gold: true, account: card.id };
+  const list = merge(s, [card]);
+  const next = merge({ ...s, hash: "two" }, list);
+  assert.equal(of(next, "tx").length, 2);
+  assert.equal(ledger(next).expenses, 200);
+});
+test("QORJIN reconciles every intermediate balance", () => {
+  const bands: Band[] = [
+    [1, 100, [23, "за период с 01.01.2025 по 03.01.2025"]],
+    [1, 92, [23, "Номер счета"], [105, "TEST"]],
+    [1, 90, [105, "KZT"]],
+    [1, 88, [105, "QORJIN"]],
+    [1, 86, [351, "Остаток на 01.01.2025"], [460, "11,00"]],
+    [1, 84, [351, "Остаток на 03.01.2025"], [460, "16,01"]],
+    [
+      1,
+      70,
+      [42, "02.01.2025"],
+      [126, "+0,01"],
+      [206, "11,01"],
+      [372, "Выплата вознаграждения"],
+    ],
+    [1, 65, [42, "03.01.2025"], [126, "+5,00"], [206, "16,01"], [372, "Взнос"]],
+  ];
+  const s = statements(bands, "dep")![0],
+    rs = merge(s, []);
+  assert.equal(ledger(rs).earned, 1);
+  assert.equal(ledger(rs).liquid, 0);
+  assert.throws(() =>
+    statements(
+      bands.filter((x) => x[1] !== 70),
+      "bad",
+    ),
+  );
+});
+test("payment statement has restricted liquidity and no duplicate debt", () => {
+  const lines: Band[] = [
+    [1, 90, [35, "по кредитам за период с 01.01.25 по 31.01.25"]],
+    [1, 82, [35, "На счете на 31.01.25"], [222, "9,00 т"]],
+    [
+      1,
+      70,
+      [44, "02.01.25"],
+      [108, "+13,00 т"],
+      [284, "С Kaspi Gold"],
+      [437, "13,00 т"],
+    ],
+    [
+      1,
+      60,
+      [44, "10.01.25"],
+      [108, "-4,00 т"],
+      [284, "Платёж"],
+      [437, "9,00 т"],
+    ],
+  ];
+  const rs = merge(statements(lines, "pay")![0], []);
+  verify(rs);
+  const b = ledger(rs);
+  assert.deepEqual([b.assets, b.liquid, b.earned, b.expenses], [900, 0, 0, 0]);
+});
+test("debt certificate counts each contract once despite mirrored columns", () => {
+  const lines: Band[] = [
+    [1, 89, [22, "о задолженности Kaspi"]],
+    [1, 80, [22, "1 мая 2025"]],
+    [1, 75, [31, "Кредит от 01.04.2025"]],
+    [1, 65, [31, "Остаток долга"], [437, "4,00 ₸"], [556, "4,00"]],
+    [1, 60, [31, "Кредит от 01.04.2025"]],
+    [1, 52, [31, "Остаток долга"], [437, "7,00 ₸"], [556, "7,00"]],
+  ];
+  const s = statements(lines, "debt")![0],
+    rs = merge(s, []);
+  verify(rs);
+  assert.equal(snapshot(rs, s.from).capital, -1100);
+  assert.equal(of(rs, "account").length, 0);
+});
+test("personal KZT contract keeps a separate fee and embedded fee", () => {
+  const lines: Band[] = [
+    [
+      1,
+      90,
+      [23, "Текущий счет в карточной базе"],
+      [340, "Период выписки: с 01.05.2025 по 31.05.2025"],
+    ],
+    [
+      1,
+      80,
+      [23, "Номер счета KZT: KZ000000000000000000"],
+      [340, "Входящий остаток: 50,00 KZT"],
+    ],
+    [1, 70, [340, "Исходящий остаток: 36,00 KZT"]],
+    [1, 60, [36, "KZT"], [324, "0,00"], [388, "-13,00"], [453, "-1,00"]],
+    [
+      1,
+      50,
+      [26, "02.05.2025"],
+      [72, "02.05.2025"],
+      [120, "Перевод на другую карту"],
+      [225, "-12,00"],
+      [279, "KZT"],
+      [335, "0,00"],
+      [392, "-13,00"],
+      [458, "0,00"],
+    ],
+    [
+      1,
+      40,
+      [26, "03.05.2025"],
+      [72, "03.05.2025"],
+      [120, "Комиссия"],
+      [234, "0,00"],
+      [335, "0,00"],
+      [400, "0,00"],
+      [453, "-1,00"],
+    ],
+  ];
+  const s = statements(lines, "card")![0],
+    b = ledger(merge(s, []));
+  assert.equal(b.assets, 3600);
+  assert.equal(b.expenses, 200);
+});

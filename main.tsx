@@ -1,3 +1,9 @@
+import { PayrollView } from "./payrollView.tsx";
+import { payrollRows, type Payroll } from "./payroll.ts";
+import { digest } from "./files.ts";
+import { limitXlsx } from "./formats.ts";
+import { oilPlan } from "./vehicle.ts";
+import { migrateHistory } from "./migration.ts";
 import { Setup } from "./setup.tsx";
 import { keys } from "./accounts.ts";
 import {
@@ -229,6 +235,7 @@ function App() {
     [tab, T] = use(0),
     [edit, E] = use<Row | null>(null),
     [busy, B] = use(true),
+    [payroll, pay] = use<{ items: Payroll[]; hash: string }>(),
     [setup, showSetup] = use(false),
     [ready, readySet] = use(false),
     [failure, fail] = use(""),
@@ -275,7 +282,7 @@ function App() {
     load(demo)
       .then((s) => {
         verify(s.rows);
-        S(s);
+        S(migrateHistory(s));
         readySet(true);
         B(false);
       })
@@ -452,6 +459,12 @@ function App() {
             : String(v).trim();
       const exists = find(r.id);
       if (r.k === "tx") {
+        if (exists?.raw)
+          check(
+            Math.abs(exists.amount) === Math.abs(r.amount) &&
+              exists.date === r.date,
+            "Сумму и дату банковской строки изменять нельзя. Используйте разбиение или отдельную корректировку.",
+          );
         if (r.type !== "ТО") r.service = "";
         if (!["Начальный", "Коррекция", "Неясно"].includes(String(r.type)))
           r.amount = Math.abs(r.amount) * (debit(String(r.type)) ? -1 : 1);
@@ -840,7 +853,9 @@ function App() {
                   <button
                     onClick={() =>
                       save([
-                        ...rs.filter((t) => t !== existing && t.feeOf !== r.id),
+                        ...rs.filter(
+                          (t) => t !== existing && t.id !== r.id + "-fee",
+                        ),
                         ...JSON.parse(String(r.pair)),
                       ])
                     }
@@ -963,32 +978,53 @@ function App() {
         "Общий размер до 24 МБ",
       );
       const a: Sheet[] = [];
-      for (const f of Array.from(files))
-        for (const s of await read(f, report)) {
-          if (
-            rs.some((r) => r.hash === s.hash) ||
-            a.some((t) => t.hash === s.hash)
-          )
-            continue;
-          const same = (t: Row) =>
-            s.accountKey ? keys(t).includes(s.accountKey) : t.name === s.name;
-          s.account =
-            (report
-              ? cars.length === 1
-                ? cars[0]
-                : undefined
-              : s.identified && accounts.filter(same).length === 1
-                ? accounts.find(same)
-                : undefined
-            )?.id || "";
-          if (!report && !s.account && s.identified && s.name) {
-            const prior = a.find((t) =>
-              s.accountKey ? t.accountKey === s.accountKey : t.name === s.name,
-            );
-            if (prior) s.account = prior.account || prior.hash + "a";
+      const countFiles = files.length,
+        all: Sheet[] = [];
+      for (const f of Array.from(files)) {
+        if (!report && /\.xlsx$/i.test(f.name)) {
+          const bytes = await f.arrayBuffer();
+          limitXlsx(bytes);
+          const { readSheet } = await import("read-excel-file/browser");
+          const table = (await readSheet(f)).map((r) =>
+            r.map((x) => String(x ?? "")),
+          );
+          if (table.some((r) => r.some((x) => x.trim() === "ФИО (ИП)"))) {
+            check(countFiles === 1, "Загрузите расчёт отдельно после выписок");
+            const hash = await digest(bytes);
+            check(!rs.some((t) => t.hash === hash), "Расчёт уже загружен");
+            pay({ items: payrollRows(table), hash });
+            return;
           }
-          a.push(s);
         }
+        all.push(...(await read(f, report)));
+      }
+      for (const s of all.sort(
+        (a, b) => a.from.localeCompare(b.from) || a.hash.localeCompare(b.hash),
+      )) {
+        if (
+          rs.some((r) => r.hash === s.hash) ||
+          a.some((t) => t.hash === s.hash)
+        )
+          continue;
+        const same = (t: Row) =>
+          s.accountKey ? keys(t).includes(s.accountKey) : t.name === s.name;
+        s.account =
+          (report
+            ? cars.length === 1
+              ? cars[0]
+              : undefined
+            : s.identified && accounts.filter(same).length === 1
+              ? accounts.find(same)
+              : undefined
+          )?.id || "";
+        if (!report && !s.account && s.identified && s.name) {
+          const prior = a.find((t) =>
+            s.accountKey ? t.accountKey === s.accountKey : t.name === s.name,
+          );
+          if (prior) s.account = prior.account || prior.hash + "a";
+        }
+        a.push(s);
+      }
       if (!a.length) notify("Файлы уже загружены");
       choose([]);
       I(a);
@@ -1016,9 +1052,11 @@ function App() {
     );
   }
   const feeText = (u: Row, v: Row) =>
-    -u.amount > v.amount
-      ? " · подтвердить комиссию " + fmt(-u.amount - v.amount)
-      : "";
+    u.original && u.nominal && +u.original < u.amount
+      ? " · комиссия " + fmt(u.amount - Number(u.original))
+      : -u.amount > v.amount
+        ? " · подтвердить комиссию " + fmt(-u.amount - v.amount)
+        : "";
   function importer() {
     let data = rs,
       ok = true;
@@ -1029,6 +1067,23 @@ function App() {
           function patch(x: Partial<Sheet>) {
             choose([]);
             I(sheets.map((t) => (s === t ? { ...t, ...x } : t)));
+          }
+          if (s.debts) {
+            data = merge(s, data);
+            return (
+              <section key={s.hash}>
+                <h3>{s.name}</h3>
+                {s.from} · Долг по договорам
+                {(
+                  JSON.parse(s.debts) as { contract: string; balance: number }[]
+                ).map((c, i) => (
+                  <p key={i}>
+                    {c.contract} · {fmt(c.balance)}
+                  </p>
+                ))}
+                <small>Справка не создаёт поступление или расход.</small>
+              </section>
+            );
           }
           const options = s.report ? cars : of(data, "account");
           const suggested = options.find(
@@ -1067,6 +1122,12 @@ function App() {
               return (
                 <>
                   <p>
+                    {s.pending && (
+                      <small>
+                        В обработке · {JSON.parse(s.pending).length} ·{" "}
+                        {fmt(cash(s.hold))}
+                      </small>
+                    )}
                     {s.notice && (
                       <strong>
                         {s.notice}
@@ -1259,9 +1320,9 @@ function App() {
               );
             })}
         <p>
-          Проверьте знаки, даты и остатки. Неясные зачисления не входят в
-          свободные деньги. Начальный остаток добавляется только для пустого
-          счёта.
+          Проверьте знаки, даты и остатки. Уточните владельцев поступлений.
+          Подтверждённые чужие деньги не входят в свободные деньги. Начальный
+          остаток добавляется только для пустого счёта.
         </p>
       </>
     );
@@ -1523,6 +1584,9 @@ function App() {
         <div className="overview">
           <div className={"hero " + art}>
             <span>Свободно на жизнь</span>
+            {b.balances.some((a) => a.incomplete) && (
+              <small>Без неподтверждённых счетов</small>
+            )}
             <h1 className={fmt(plan?.free ?? b.free).length > 9 ? "wide" : ""}>
               {fmt(plan?.free ?? b.free)}
             </h1>
@@ -1583,7 +1647,7 @@ function App() {
                 (a) =>
                   !a.archive &&
                   !a.configured &&
-                  (a.imported || a.accountKey || a.unanchored),
+                  (a.imported || a.accountKey || a.unanchored || a.needsReview),
               ) && setupButton}
               {b.balances
                 .filter((a) => !find(a.id)?.archive)
@@ -1615,7 +1679,9 @@ function App() {
               "Налоги к оплате",
               fmt(sum(b.due.filter((t) => t.profile))),
             )}
-            {metric("Чужие и неясные", fmt(b.other))}
+            {metric("Удержано по обязательствам", fmt(b.other))}
+            {b.loans.extra > 0 &&
+              metric("На платёж по кредиту", fmt(b.loans.extra))}
             {metric("Личные ликвидные", fmt(b.liquid))}
             {metric("Резервы и платежи вне депозитов", fmt(b.liquid - b.free))}
             {plan &&
@@ -1764,6 +1830,52 @@ function App() {
         <div className="columns journalLayout">
           <section className="ledger">
             <div className="pair">
+              <small>
+                Для расчёта зарплаты загрузите Excel отдельно после банковских
+                PDF.
+              </small>
+              {b.balances.map((a) => {
+                const s = find(a.source);
+                if (!s?.pending) return null;
+                return (
+                  <details key={a.id}>
+                    <summary>В обработке · {a.name}</summary>
+                    {(JSON.parse(String(s.pending)) as string[][]).map(
+                      ([date, amount, detail], i) => (
+                        <div key={i}>
+                          <p>
+                            {date} · {fmt(cash(amount))} · {detail}
+                          </p>
+                          {cars.length > 0 &&
+                            !tx.some(
+                              (t) =>
+                                t.account === a.id &&
+                                t.date === date &&
+                                t.amount === cash(amount),
+                            ) && (
+                              <button
+                                onClick={() =>
+                                  open("tx", {
+                                    type: "Заправка",
+                                    account: a.id,
+                                    car: cars[0].id,
+                                    fund: cars[0].fund || "",
+                                    date,
+                                    amount: cash(amount),
+                                    name: detail,
+                                    pendingBatch: s.id,
+                                  })
+                                }
+                              >
+                                Указать заправку
+                              </button>
+                            )}
+                        </div>
+                      ),
+                    )}
+                  </details>
+                );
+              })}
               <button className="primary" onClick={() => open("tx")}>
                 + Операция
               </button>
@@ -2158,8 +2270,170 @@ function App() {
         <div className="columns">
           <section className="stack">
             <h2>Счета и бюджет</h2>
+            {b.loans.latest &&
+              tx
+                .filter(
+                  (t) => t.route === "payment" && t.date > b.loans.latest!.date,
+                )
+                .map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={async () => {
+                      try {
+                        const amount = await requestValue(
+                          "Часть платежа в погашение основного долга, ₸",
+                        );
+                        if (!amount) return;
+                        const principal = cash(amount);
+                        check(
+                          principal >= 0 &&
+                            principal <= -t.amount &&
+                            principal <=
+                              b.loans.remaining + Number(t.principal || 0),
+                          "Проверьте сумму",
+                        );
+                        save(replace({ ...t, principal }));
+                      } catch (e) {
+                        error(e);
+                      }
+                    }}
+                  >
+                    {t.date} · {fmt(-t.amount)} ·{" "}
+                    {t.principal === undefined
+                      ? "Уточните основной долг"
+                      : fmt(+t.principal)}
+                  </button>
+                ))}
+            {b.loans.latest && (
+              <details>
+                <summary>Кредиты · {fmt(b.loans.remaining)}</summary>
+                {b.loans.contracts.map((x, i) => (
+                  <p key={i}>
+                    {x.contract} · {fmt(x.balance)}
+                  </p>
+                ))}
+                {metric(
+                  "На платёжном счёте",
+                  fmt(
+                    b.balances.find((a) => find(a.id)?.creditAccount)?.book ??
+                      null,
+                  ),
+                )}
+                {metric("Следующий срок", b.loans.next)}
+                {metric(
+                  "Платёж",
+                  b.loans.due ? fmt(b.loans.due) : "Нужен график",
+                )}
+                {metric(
+                  "Дополнительно отложить",
+                  b.loans.due ? fmt(b.loans.extra) : "Не подтверждено",
+                )}
+                <p>
+                  Последнее пополнение {fmt(b.loans.topup)}. Проверьте сумму по
+                  графику.
+                </p>
+                <button
+                  onClick={async () => {
+                    try {
+                      const date = await requestValue(
+                        "Срок платежа ГГГГ-ММ-ДД",
+                        b.loans.next,
+                      );
+                      if (!date) return;
+                      check(dateOK(date), "Проверьте дату");
+                      const v = await requestValue(
+                        "Подтверждённый платёж по графику, ₸",
+                      );
+                      if (!v) return;
+                      const dueAmount = cash(v);
+                      check(dueAmount >= 0, "Проверьте платёж");
+                      save(
+                        replace({
+                          ...b.loans.latest!,
+                          dueDate: date,
+                          dueAmount,
+                        }),
+                      );
+                    } catch (e) {
+                      error(e);
+                    }
+                  }}
+                >
+                  Подтвердить платёж
+                </button>
+              </details>
+            )}
+            {get("statement")
+              .filter((t) => t.payroll)
+              .map((t) => (
+                <p key={t.id}>
+                  Расчёт {t.salaryMonth} · личная доля {fmt(+t.own)} · разница{" "}
+                  {fmt(+t.difference)}
+                </p>
+              ))}
+            {b.unresolved > 0 && (
+              <small>
+                Поступления на разбор {fmt(b.unresolved)}. Уточните владельца.
+                Исторические поступления не считаются долгом.
+              </small>
+            )}
+            {accounts.some((a) => a.needsReview && !a.confirmedAt) && (
+              <p>
+                Счета из старой копии без подтверждения исключены из бюджета.
+                Проверьте остатки по актуальной выписке.
+              </p>
+            )}
             {!!accounts.length && setupButton}
             {balances()}
+            {get("account").some((a) => a.savingsAccount) &&
+              tx.some((t) => t.route === "savings" && !t.to) && (
+                <details>
+                  <summary>Поступления из Копилки</summary>
+                  {tx
+                    .filter(
+                      (t) =>
+                        t.route === "savings" &&
+                        t.amount > 0 &&
+                        !t.to &&
+                        t.type === "Неясно",
+                    )
+                    .map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={async () => {
+                          const source = accounts.find(
+                            (a) => a.savingsAccount,
+                          )!;
+                          if (
+                            !(await approve("Подтвердить перевод из Копилки?"))
+                          )
+                            return;
+                          const updated = replace({
+                            ...t,
+                            type: "Перевод",
+                            account: source.id,
+                            to: t.account,
+                            amount: -t.amount,
+                            arrivalId: t.bankId,
+                            bankId: "",
+                          });
+                          save(
+                            updated.map((a) =>
+                              a === source &&
+                              a.confirmedAt &&
+                              a.confirmedAt >= t.date
+                                ? { ...a, adjustment: +a.adjustment + t.amount }
+                                : a,
+                            ),
+                            "Перевод подтверждён",
+                          );
+                        }}
+                      >
+                        {t.date} · {fmt(t.amount)}
+                      </button>
+                    ))}
+                </details>
+              )}
             {group(
               "period",
               get("period").map((p) => {
@@ -2826,7 +3100,18 @@ function App() {
                   : "Нет данных",
               )}
               {metric("Одометр", km + " км")}
-              {!!c.nextService && metric("До ТО", +c.nextService - km + " км")}
+              {!!c.nextService &&
+                !c.interval &&
+                metric("До ТО", +c.nextService - km + " км")}
+              {!!c.interval && (
+                <p>
+                  Следующая замена · {oilPlan(c, service, km).next} км{" "}
+                  {c.oilCost
+                    ? " · накопить с начала цикла " +
+                      fmt(oilPlan(c, service, km).target)
+                    : ""}
+                </p>
+              )}
               <details>
                 <summary>Покупки и потребление</summary>
                 <p>
@@ -2854,18 +3139,7 @@ function App() {
                 ))}
               </details>
               {!!+c.interval &&
-                metric(
-                  "До замены масла",
-                  Math.max(
-                    Number(c.oil || 0),
-                    ...service
-                      .filter((t) => t.service === "Масло")
-                      .map((t) => +t.km),
-                  ) +
-                    +c.interval -
-                    km +
-                    " км",
-                )}
+                metric("До замены масла", oilPlan(c, service, km).left + " км")}
               <button
                 onClick={() =>
                   open("tx", {
@@ -3036,7 +3310,7 @@ function App() {
                 "Защищённые накопления",
                 fmt(sum(b.funds.filter((f) => f.type === "Накопления"))),
               )}
-              {metric("Чужие и неясные", fmt(b.other))}
+              {metric("Удержано по обязательствам", fmt(b.other))}
               {metric("Долги за вычетом требований", fmt(b.debt))}
               <details>
                 <summary>Из чего сложился капитал</summary>
@@ -3304,7 +3578,10 @@ function App() {
       const s = await restore(f);
       if (
         await approve(
-          "В копии операций " +
+          (s.log.some((x) => x[1]?.includes("Импорт V1"))
+            ? "Копия V1 без контрольной суммы. Переносятся счета и журнал. Настройки проверьте отдельно. "
+            : "") +
+            "В копии операций " +
             of(s.rows, "tx").length +
             ", счетов " +
             of(s.rows, "account").length +
@@ -3321,7 +3598,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.8")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.0.0-rc.9")}
         <div className="columns preferences">
           <section>
             <h2>
@@ -3584,9 +3861,12 @@ function App() {
         {notice && notice !== "Офлайн готов" && (
           <aside role="status">
             {notice}{" "}
-            {notice === "Импорт завершён" && !!accounts.length && (
-              <button onClick={() => showSetup(true)}>Начать настройку</button>
-            )}
+            {["Импорт завершён", "Зарплата сверена"].includes(notice) &&
+              !!accounts.length && (
+                <button onClick={() => showSetup(true)}>
+                  Начать настройку
+                </button>
+              )}
             {state.rev > 0 && <button onClick={undo}>Отменить запись</button>}
           </aside>
         )}
@@ -3626,6 +3906,15 @@ function App() {
           </button>
         ))}
       </nav>
+      {payroll && (
+        <PayrollView
+          {...payroll}
+          rs={rs}
+          fmt={fmt}
+          close={() => pay(undefined)}
+          save={(rows) => save(rows, "Зарплата сверена")}
+        />
+      )}
       {setup && (
         <Setup
           initial={rs}

@@ -76,3 +76,25 @@ export function reconcileReport(rs: Row[], t: Row, date: string) {
     missingWear: Math.round(Number(t.received || 0) * 100) - wear,
   };
 }
+
+export function oilPlan(car: Row, service: Row[], km: number) {
+  const done = service.filter((t) => t.service === "Масло").map((t) => +t.km);
+  const interval = Number(car.interval || 0);
+  const start = Math.max(
+    Number(car.oil || 0) ||
+      Math.max(0, Number(car.nextService || 0) - interval),
+    ...done,
+  );
+  return {
+    next: start + interval,
+    left: start + interval - km,
+    target: interval
+      ? safe(
+          Math.round(
+            Math.min(1, Math.max(0, km - start) / interval) *
+              Number(car.oilCost || 0),
+          ),
+        )
+      : 0,
+  };
+}

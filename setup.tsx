@@ -10,6 +10,8 @@ import {
   distribute,
   confirmBalance,
   purposes,
+  suggested,
+  reserveNames,
   reserveTypes,
 } from "./accounts.ts";
 import { opts } from "./schema.ts";
@@ -37,6 +39,9 @@ export function Setup({
     [dest, choose] = useState(""),
     [choices, resolve] = useState<Record<string, string>>({}),
     [values, edit] = useState<Record<string, string>>({}),
+    [ipRate, tax] = useState("10"),
+    [savings, saveRate] = useState("10"),
+    [required, obligations] = useState("0"),
     [amounts, reserve] = useState(reserveTypes.map(() => "")),
     [end, payday] = useState("");
   const accounts = of(rs, "account"),
@@ -184,7 +189,7 @@ export function Setup({
                 {bal.incomplete
                   ? reported
                     ? fmt(+bal.reported) + " на " + bal.asAt
-                    : "Нет остатка в выписке"
+                    : "Требуется сверка остатка"
                   : fmt(bal.book)}
               </h3>
               {bal.incomplete ? (
@@ -365,10 +370,61 @@ export function Setup({
               Свободно {fmt(b.free)}. Укажите суммы пополнений или оставьте поля
               пустыми. Средства останутся в банке.
             </p>
+            <details>
+              <summary>Предложить распределение</summary>
+              <p>
+                По текущему периоду, последнему расчёту или с начала месяца.
+                Уточните обязательные платежи для расчёта чистого дохода. Цели
+                фондов учитываются отдельно от внесённых денег.
+              </p>
+              <label>
+                Резерв ИП, % (не ставка налога)
+                <input
+                  inputMode="decimal"
+                  value={ipRate}
+                  onChange={(e) => tax(e.target.value)}
+                />
+              </label>
+              <label>
+                Накопления, %
+                <input
+                  inputMode="decimal"
+                  value={savings}
+                  onChange={(e) => saveRate(e.target.value)}
+                />
+              </label>
+              <label>
+                Обязательные из заработка, ₸
+                <input
+                  inputMode="decimal"
+                  value={required}
+                  onChange={(e) => obligations(e.target.value)}
+                />
+              </label>
+              <button
+                onClick={() => {
+                  try {
+                    reserve(
+                      suggested(
+                        rs,
+                        day,
+                        cash(ipRate) / 100,
+                        cash(required),
+                        cash(savings) / 100,
+                      ).map((n) => (n ? String(n / 100) : "")),
+                    );
+                  } catch (e) {
+                    message(e);
+                  }
+                }}
+              >
+                Рассчитать суммы
+              </button>
+            </details>
             {reserveTypes.map((type, i) => {
               const existing = b.funds.find((f) => f.type === type);
               const matches = accounts.filter(
-                (x) => x.purpose === purposes[i + 1] && x.lock && !x.archive,
+                (x) => x.purpose === reserveNames[i] && x.lock && !x.archive,
               );
               const linked = existing
                 ? accounts.find((t) => t.id === existing.account)
@@ -377,7 +433,7 @@ export function Setup({
                   : null;
               return (
                 <label key={type}>
-                  {existing?.name || purposes[i + 1]}, ₸
+                  {existing?.name || reserveNames[i]}, ₸
                   <small>
                     {existing
                       ? "В фонде " + fmt(existing.amount)
@@ -415,7 +471,7 @@ export function Setup({
             {amounts.map((v, i) =>
               v && +v !== 0 ? (
                 <div key={i}>
-                  {purposes[i + 1]} · {fmt(cash(v))}
+                  {reserveNames[i]} · {fmt(cash(v))}
                 </div>
               ) : null,
             )}

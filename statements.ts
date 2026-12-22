@@ -56,6 +56,229 @@ export function statements(lines: Band[], hash: string) {
   );
   const from = iso(period?.[1] || ""),
     until = iso(period?.[2] || "");
+  if (header.includes("о задолженности") && header.includes("Kaspi")) {
+    const months =
+      "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(
+        " ",
+      );
+    const d = header.match(/(\d{1,2}) ([а-я]+) (\d{4})/);
+    check(d && months.includes(d[2]), "Не определена дата справки");
+    const date =
+      d[3] +
+      "-" +
+      String(months.indexOf(d[2]) + 1).padStart(2, "0") +
+      "-" +
+      d[1].padStart(2, "0");
+    const loans = lines
+      .flatMap((r, i) =>
+        cell(r, 31) === "Остаток долга"
+          ? [
+              {
+                balance: bankMoney(cell(r, 370, 505)),
+                contract:
+                  lines
+                    .slice(Math.max(0, i - 8), i)
+                    .map((x) => cell(x, 31))
+                    .reverse()
+                    .find((x) => /от \d\d\./.test(x)) || "Договор",
+              },
+            ]
+          : [],
+      )
+      .filter((t) => t.balance > 0);
+    check(loans.length, "Справка без распознанных долгов");
+    const s = table(
+      [[date, "0", "Справка", "", ""]],
+      hash,
+      "Kaspi · задолженность",
+      "kaspi-debt",
+      date,
+      date,
+    );
+    s.debts = JSON.stringify(loans);
+    s.data = [];
+    return [s];
+  }
+  if (header.includes("по кредитам за период")) {
+    const period = header.match(
+      /по кредитам за период с (\d\d\.\d\d\.\d\d) по (\d\d\.\d\d\.\d\d)/,
+    );
+    check(period, "Не определён период кредита");
+    const short = (s: string) => iso(s.slice(0, 6) + "20" + s.slice(6));
+    const tenge = (s: string) => bankMoney(s.replace(/т$/, ""));
+    let balance = 0;
+    const rows: Entry[] = [];
+    for (const r of lines) {
+      if (!/^\d\d\.\d\d\.\d\d$/.test(cell(r, 44))) continue;
+      const n = tenge(cell(r, 85, 165));
+      balance += n;
+      check(
+        balance === tenge(cell(r, 395, 510)),
+        "Kaspi · остаток после платежа не сходится",
+      );
+      if (n)
+        rows.push([
+          short(cell(r, 44)),
+          money(n),
+          cell(r, 284),
+          n > 0 ? "Неясно" : "Платёж кредита",
+          n > 0 ? "creditIn" : "payment",
+        ]);
+    }
+    const s = table(
+      rows,
+      hash,
+      "Kaspi · платёжный счёт",
+      "kaspi-credit-kzt",
+      short(period[1]),
+      short(period[2]),
+      "Кредитный счёт",
+    );
+    s.opening = "0";
+    s.closing = money(
+      tenge(
+        cell(
+          lines.find((r) => cell(r, 35).startsWith("На счете на"))!,
+          180,
+          270,
+        ),
+      ),
+    );
+    check(
+      bankMoney(s.closing) === balance,
+      "Kaspi · проверьте остаток платежей",
+    );
+    return [s];
+  }
+  if (header.includes("QORJIN")) {
+    const key = cell(
+      lines.find((r) => cell(r, 23) === "Номер счета")!,
+      105,
+    );
+    const bounds = lines.filter((r) => cell(r, 351).startsWith("Остаток на"));
+    check(
+      bounds.length === 2 && header.includes("KZT"),
+      "Проверьте валюту и остатки депозита",
+    );
+    let n = bankMoney(cell(bounds[0], 460));
+    const rows: Entry[] = [];
+    for (const r of lines)
+      if (/^\d\d\.\d\d\.\d{4}$/.test(cell(r, 42))) {
+        const amount = bankMoney(cell(r, 95, 175)),
+          name = cell(r, 295, 510);
+        n += amount;
+        check(
+          n === bankMoney(cell(r, 177, 280)),
+          "QORJIN · нарушена последовательность остатков",
+        );
+        rows.push([
+          iso(cell(r, 42)),
+          money(amount),
+          name,
+          /вознаграждения/.test(name) ? "Проценты" : "Неясно",
+          "deposit",
+        ]);
+      }
+    const s = table(
+      rows,
+      hash,
+      "Halyk QORJIN •• " + key.slice(-4),
+      key,
+      from,
+      until,
+      "Депозит",
+    );
+    s.opening = money(bankMoney(cell(bounds[0], 460)));
+    s.closing = money(bankMoney(cell(bounds[1], 460)));
+    check(n === bankMoney(s.closing), "QORJIN · итоги не сходятся");
+    return [s];
+  }
+  if (
+    header.includes("Номер счета KZT:") &&
+    header.includes("карточной базе")
+  ) {
+    const key = header.match(/Номер счета KZT:\s*(KZ[A-Z0-9]{18})/)?.[1];
+    const period = header.match(
+      /Период выписки: с (\S+) по (\d\d\.\d\d\.\d{4})/,
+    );
+    check(key && period, "Halyk · не определён договор");
+    const sums = (r: Band) => [
+      bankMoney(cell(r, 302, 366)),
+      bankMoney(cell(r, 370, 434)),
+      bankMoney(cell(r, 438, 485)),
+    ];
+    const total = sums(lines.find((r) => cell(r, 36) === "KZT")!);
+    const rows: Entry[] = [];
+    const anchors = lines
+      .map((r, i) => (/^\d\d\.\d\d\.\d{4}$/.test(cell(r, 26)) ? i : -1))
+      .filter((i) => i >= 0);
+    anchors.forEach((i, j) => {
+      const r = lines[i],
+        [plus, minus, fee] = sums(r);
+      check(
+        !cell(r, 279) || cell(r, 279) === "KZT",
+        "Halyk · проверьте валюту строки",
+      );
+      const amt = plus + minus + fee,
+        nominal = bankMoney(cell(r, 210, 262));
+      const detail = lines
+        .slice(i, anchors[j + 1] ?? lines.length)
+        .map((x) => cell(x, 110, 177))
+        .filter(Boolean)
+        .join(" ");
+      const route = /RRN=/.test(detail)
+        ? "onlb"
+        : /на депозит/.test(detail)
+          ? "toDeposit"
+          : /перевод|зачисление с депозита/i.test(detail)
+            ? "transfer"
+            : "";
+      const kind =
+        fee && !minus && !plus
+          ? "Комиссия"
+          : /Налоги для/i.test(detail)
+            ? "Налог"
+            : route || amt > 0
+              ? "Неясно"
+              : "Расход";
+      const entry: Entry = [iso(cell(r, 26)), money(amt), detail, kind, route];
+      entry.push(String(nominal), iso(cell(r, 72)), String(fee));
+      rows.push(entry);
+      [plus, minus, fee].forEach((v, i) => (total[i] -= v));
+    });
+    check(
+      total.every((x) => !x),
+      "Halyk · расхождение итогов по колонкам",
+    );
+    const s = table(
+      rows,
+      hash,
+      "Halyk •• " + key.slice(-4),
+      key,
+      iso(period[1]),
+      iso(period[2]),
+    );
+    const amount = (label: string) =>
+      money(
+        bankMoney(
+          header.match(new RegExp(label + " остаток: ([-0-9 ,]+) KZT"))?.[1] ||
+            "",
+        ),
+      );
+    s.opening = amount("Входящий");
+    s.closing = amount("Исходящий");
+    s.hold = money(
+      lines
+        .filter((r) => /^По (операциям|требованиям)/.test(cell(r, 23)))
+        .reduce((n, r) => n + bankMoney(cell(r, 380, 470).split("KZT")[0]), 0),
+    );
+    check(
+      bankMoney(s.opening) + rows.reduce((n, r) => n + bankMoney(r[1]), 0) ===
+        bankMoney(s.closing),
+      "Halyk · проверьте остатки",
+    );
+    return [s];
+  }
   if (header.includes("Аналитический отчет по операциям клиента")) {
     const groups = new Map<string, Entry[]>();
     let income = 0,
@@ -221,10 +444,11 @@ export function statements(lines: Band[], hash: string) {
     header.includes("Выписка по карте Super Card") &&
     header.includes("Фридом")
   ) {
-    const kzt = lines.find((r) => cell(r, 437) === "KZT")!;
+    const kzt = lines.find((r) => cell(r, 430, 442) === "KZT")!;
     const rows: Entry[] = [],
       totals = new Map<string, number>();
     let pending = 0;
+    const blocked: string[][] = [];
     lines.forEach((r, i) => {
       const date = cell(r, 69, 72);
       if (!/^\d\d\.\d\d\.\d{4}$/.test(date)) return;
@@ -233,7 +457,7 @@ export function statements(lines: Band[], hash: string) {
         "Freedom · поддерживаются только операции KZT",
       );
       const n = bankMoney(near(i, 165, 230)),
-        op = near(i, 309, 309, 2);
+        op = near(i, 309, 309, 3);
       check(
         [
           "Сумма в обработке",
@@ -253,9 +477,10 @@ export function statements(lines: Band[], hash: string) {
       );
       if (op === "Сумма в обработке") {
         pending++;
+        blocked.push([iso(date), money(n), near(i, 384, 384, 3)]);
         return;
       }
-      const detail = near(i, 384, 384, 3);
+      const detail = near(i, 384, 384, 5);
       rows.push([
         iso(date),
         money(n),
@@ -265,14 +490,16 @@ export function statements(lines: Band[], hash: string) {
           ? "transfer"
           : op === "Пополнение" && /с карты на карту/.test(detail)
             ? "cardIn"
-            : "",
+            : /вклад/i.test(detail)
+              ? "savings"
+              : "",
       ]);
     });
     const hold = totals.get("Сумма в обработке") || 0;
     for (const r of lines.filter(
       (r) =>
         r[0] === 1 &&
-        !cell(r, 437) &&
+        !cell(r, 430, 442) &&
         cell(r, 260) &&
         /₸/.test(cell(r, 465, 550)),
     )) {
@@ -293,6 +520,7 @@ export function statements(lines: Band[], hash: string) {
         from,
         until,
       );
+    s.pending = JSON.stringify(blocked);
     s.card = header.match(/Номер карты: \*\*(\d{4})/)?.[1] || "";
     s.closing = money(bankMoney(cell(kzt, 460, 550)));
     s.hold = money(hold);

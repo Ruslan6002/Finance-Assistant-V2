@@ -1,3 +1,5 @@
+import { pct, sum } from "./domain.ts";
+import { oilPlan } from "./vehicle.ts";
 import { check, of, row, safe, dateOK, type Row } from "./domain.ts";
 import { snapshot } from "./funds.ts";
 import { activate } from "./budget.ts";
@@ -12,7 +14,14 @@ export const purposes = [
   "Аварийный резерв",
   "ИП",
 ];
-export const reserveTypes = ["Налоговый", "Накопления", "Авто", "Аварийный"];
+export const reserveTypes = [
+  "Налоговый",
+  "Накопления",
+  "Авто",
+  "Аварийный",
+  "Топливо",
+  "Обслуживание",
+];
 export function keys(a: Row) {
   return [a.accountKey, ...String(a.aliases || "").split(",")].filter(Boolean);
 }
@@ -160,6 +169,9 @@ export function combine(
         ]);
         t.hold = to.hold || from.hold || 0;
         t.lock = to.lock || from.lock || 0;
+        if (from.needsReview) t.needsReview = 1;
+        if (from.creditAccount) t.creditAccount = 1;
+        if (from.savingsAccount) t.savingsAccount = 1;
         const hasBase =
           first ||
           second ||
@@ -199,7 +211,7 @@ export function distribute(
   const list = [...rs];
   const before = snapshot(rs, day);
   for (const [i, type] of reserveTypes.entries()) {
-    const amount = safe(values[i] || 0);
+    const amount = safe(values[i] ?? 0);
     check(amount >= 0, "Укажите положительную сумму");
     if (!amount) continue;
     const existing = of(rs, "fund").filter((f) => f.type === type);
@@ -210,15 +222,21 @@ export function distribute(
     let fund = existing[0];
     if (!fund) {
       const matching = of(rs, "account").filter(
-        (a) => a.purpose === purposes[i + 1] && a.lock && !a.archive,
+        (a) => a.purpose === reserveNames[i] && a.lock && !a.archive,
       );
       fund = row("fund", {
         date: day,
-        name: purposes[i + 1],
+        name: reserveNames[i],
         type,
         account: matching.length === 1 ? matching[0].id : "",
       });
       list.push(fund);
+    }
+    const cars = of(list, "car");
+    if (cars.length === 1 && i >= 4) {
+      const key = i === 4 ? "fund" : "maintenance";
+      if (!cars[0][key])
+        list[list.indexOf(cars[0])] = { ...cars[0], [key]: fund.id };
     }
     list.push(
       row("allocation", {
@@ -252,4 +270,77 @@ export function distribute(
     );
   }
   return list;
+}
+
+export const reserveNames = [
+  "Налоги",
+  "Личные накопления",
+  "Автомобиль",
+  "Аварийный резерв",
+  "Топливо",
+  "Замена масла",
+];
+export function suggested(
+  rs: Row[],
+  day: string,
+  taxRate: number,
+  required: number,
+  savingsRate: number,
+) {
+  check(
+    [taxRate, savingsRate].every((r) => r >= 0 && r <= 100) && required >= 0,
+    "Проверьте проценты и платежи",
+  );
+  const b = snapshot(rs, day);
+  const last = of(rs, "statement")
+    .filter((s) => s.payroll && s.date <= day)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .at(-1);
+  const active = of(rs, "period").find((p) => !p.closed && p.date <= day);
+  const start = active?.date || last?.date || day.slice(0, 7) + "-01";
+  const receipts = b.tx.filter(
+    (t) =>
+      t.date >= start ||
+      (last && (t.id === last.payroll || t.partOf === last.payroll)),
+  );
+  const ip = sum(
+    receipts.filter((t) => t.type === "Доход ИП" || t.type === "Расход ИП"),
+  );
+  const gross =
+    sum(receipts.filter((t) => ["Доход", "Премия"].includes(String(t.type)))) +
+    ip;
+  const tax = pct(Math.max(0, ip), taxRate);
+  const savings = pct(Math.max(0, gross - required - tax), savingsRate);
+  const cars = of(rs, "car");
+  const oil = cars.reduce(
+    (n, c) =>
+      n +
+      oilPlan(
+        c,
+        b.tx.filter((t) => t.car === c.id && t.type === "ТО"),
+        Math.max(
+          Number(c.km || 0),
+          ...b.tx.filter((t) => t.car === c.id).map((t) => Number(t.km || 0)),
+        ),
+      ).target,
+    0,
+  );
+  const auto = sum(receipts.filter((t) => t.type === "Амортизация +"));
+  const fuel = sum(receipts.filter((t) => t.type === "Топливо +"));
+  return reserveTypes.map((type, i) => {
+    const f = b.funds.find((x) => x.type === type);
+    const target = Math.max(
+      [tax, savings, auto, 0, fuel, oil][i],
+      Number(rs.find((x) => x.id === f?.id)?.target || 0),
+    );
+    const already =
+      i < 2
+        ? sum(
+            of(rs, "allocation").filter(
+              (x) => x.fund === f?.id && x.date >= start && x.date <= day,
+            ),
+          )
+        : Number(f?.amount || 0);
+    return Math.max(0, target - Math.max(0, already));
+  });
 }

@@ -80,6 +80,9 @@ export function parse(lines: string[][], hash: string, report = false) {
     ),
     closing: val("Конечный остаток|Исходящий остаток|Остаток на конец|Closing"),
     hold: val("Блокировки|Hold"),
+    debts: "",
+    pending: "",
+    gold: false,
     notice: "",
     card: "",
     structured: false,
@@ -94,11 +97,13 @@ export function preview(s: Sheet, rs: Row[]) {
     name: s.name,
     hash: s.hash,
     ...(s.report ? { car: account } : { account }),
+    pending: s.pending,
     notice: s.notice,
     opening: s.opening,
     closing: s.closing,
     hold: s.hold,
   });
+  const occurrences = new Map<string, number>();
   const rows = s.data.flatMap((l, i) => {
     const get = (k: string) => l[s.map[k]]?.trim() || "";
     const [rawDate, time] = get("date").split(/[T ]/);
@@ -147,6 +152,41 @@ export function preview(s: Sheet, rs: Row[]) {
       r.type = l[3];
       r.route = l[4];
       r.structured = 1;
+    }
+    if (s.gold || s.structured) {
+      r.raw = JSON.stringify(l);
+      r.currency = "KZT";
+      const rrn = r.name.match(/RRN=([A-Z0-9]+)/i)?.[1];
+      if (rrn) r.rrn = rrn;
+      if (l[5] && s.structured) {
+        r.nominal = +l[5];
+        r.processed = l[6];
+        r.feeColumn = +l[7];
+      }
+      const key = JSON.stringify([
+        date,
+        amount,
+        s.pending && /^(Перевод|Платеж) /.test(r.name)
+          ? r.name.split(" ")[0]
+          : norm(r.name),
+        r.processed || "",
+      ]);
+      const count = (occurrences.get(key) || 0) + 1;
+      occurrences.set(key, count);
+      r.bankId = key + "#" + count;
+      if (/QAZAQ OIL|А[З3]С|\bAZS\b/i.test(r.name)) r.cat = "Топливо";
+      if (s.gold && amount < 0) {
+        if (/перевод на свой.*кредит/i.test(r.name)) {
+          r.type = "Неясно";
+          r.route = "creditOut";
+        } else if (/снятие/i.test(r.name)) {
+          r.type = "Неясно";
+          r.route = "cash";
+        } else if (
+          /отчисления и взносы|пенсионн|социальн|ОСМС|налог/i.test(r.name)
+        )
+          r.type = "Налог";
+      }
     }
     if (s.card) r.card = s.card;
     const signal = signs[norm(r.name)];
@@ -240,17 +280,44 @@ export function preview(s: Sheet, rs: Row[]) {
           r.amount === (t.original || t.amount) &&
           r.date === t.date,
       );
+    const authorization =
+      candidates.length === 1 &&
+      candidates[0].pendingBatch &&
+      candidates[0].account === account &&
+      candidates[0].amount === r.amount &&
+      norm(r.name).replace(/^покупка /, "") === norm(candidates[0].name)
+        ? candidates[0]
+        : undefined;
     return {
       r,
       candidates,
       choice:
-        s.choices[r.id] ?? (exact ? "skip" : candidates.length ? "" : "add"),
+        s.choices[r.id] ??
+        (exact
+          ? "skip"
+          : authorization
+            ? authorization.id
+            : candidates.length
+              ? ""
+              : "add"),
     };
   });
   return { batch, rows, diff, matches };
 }
 export function merge(s: Sheet, rs: Row[]) {
   if (rs.some((r) => r.hash === s.hash)) return rs;
+  if (s.debts)
+    return [
+      ...rs,
+      row("statement", {
+        date: s.from,
+        end: s.until,
+        id: s.hash,
+        hash: s.hash,
+        name: s.name,
+        debts: s.debts,
+      }),
+    ];
   const { matches, batch } = preview(s, rs);
   const account = String(batch.account);
   let result = [...rs, batch];
@@ -269,7 +336,9 @@ export function merge(s: Sheet, rs: Row[]) {
           : {}),
         imported: 1,
         type: s.kind,
-        lock: s.kind === "Депозит" ? 1 : 0,
+        lock: ["Депозит", "Кредитный счёт", "ИП"].includes(s.kind) ? 1 : 0,
+        ...(s.kind === "Кредитный счёт" ? { creditAccount: 1 } : {}),
+        ...(s.name.includes("QORJIN") ? { purpose: "Налоги" } : {}),
       }),
     );
   }
@@ -295,8 +364,28 @@ export function merge(s: Sheet, rs: Row[]) {
   const used = new Set();
   for (const { r, choice, candidates } of matches) {
     check(choice, "Решите совпадения");
-    if (choice === "add") result.push(r);
-    else if (choice !== "skip") {
+    if (choice === "add") {
+      if (
+        r.route === "transfer" &&
+        Number(r.nominal) < 0 &&
+        +r.nominal > r.amount &&
+        !r.feeColumn
+      ) {
+        result.push(
+          { ...r, original: r.amount, amount: +r.nominal },
+          row("tx", {
+            account,
+            date: r.date,
+            id: r.id + "-bank-fee",
+            batch: s.hash,
+            amount: r.amount - Number(r.nominal),
+            type: "Комиссия",
+            name: "Комиссия в сумме списания",
+            feeOf: r.id,
+          }),
+        );
+      } else result.push(r);
+    } else if (choice !== "skip") {
       check(!used.has(choice), "Повторная привязка");
       used.add(choice);
       const target = candidates.find((t) => t.id === choice);
@@ -325,6 +414,8 @@ export function merge(s: Sheet, rs: Row[]) {
                 t.to === account
                   ? r.bankId || t.arrivalId || ""
                   : t.arrivalId || "",
+              pendingBatch: "",
+              raw: r.raw || t.raw || "",
               bankText: r.name,
             }
           : t,
@@ -376,6 +467,24 @@ export function merge(s: Sheet, rs: Row[]) {
           ? track(t, { ...t, hold: bankMoney(s.hold) }, String(batch.end))
           : t,
       );
+  }
+  if (
+    s.pending &&
+    matches.some((m) => m.r.route === "savings") &&
+    !result.some((t) => t.k === "account" && t.savingsAccount)
+  ) {
+    result.push(
+      row("account", {
+        date: batch.date,
+        type: "Депозит",
+        name: "Freedom · Копилка",
+        purpose: "Личные накопления",
+        lock: 1,
+        unanchored: 1,
+        savingsAccount: 1,
+        imported: 1,
+      }),
+    );
   }
   return result;
 }

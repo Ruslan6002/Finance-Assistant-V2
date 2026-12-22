@@ -6,7 +6,11 @@ const rowsForForecast = (rs: Row[], date: string) =>
 export function budget(rs: Row[], date: string, p: Row, price = 0) {
   const b = snapshot(rs, date);
   const n = Math.max(1, days(date, String(p.end)));
-  const included = new Set(String(p.seen || "").split(","));
+  const included = new Set(
+    p.seen === undefined && rs.some((t) => t.id === p.id && t.k === "period")
+      ? b.tx.filter((t) => t.date <= p.date && t.historical).map((t) => t.id)
+      : String(p.seen || "").split(","),
+  );
   const baseline = new Set(String(p.fuelSeen || p.seen || "").split(","));
   const fuelFunds = new Set(
     of(rs, "car")
@@ -55,9 +59,9 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
     ),
   );
   const free = safe(b.free - price - Number(p.future || 0) - upcoming - fuel);
-  const start = Math.floor(safe(free + used + price) / n);
+  const start = Math.round(safe(free + used + price) / n);
   const left = safe(start - used - price);
-  const daily = Math.floor(free / n);
+  const daily = Math.round(free / n);
   const elapsed = Math.max(1, days(p.date, date) + 1);
   const pace = observations ? Math.round(total / elapsed) : null;
   const forecast = pace === null ? null : safe(free - pace * (n - 1));
@@ -90,6 +94,7 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
 }
 export const activate = (rs: Row[], p: Row) => ({
   ...p,
+  openingFree: snapshot(rs, p.date).free,
   seen: of(rs, "tx")
     .filter((t) => t.date <= p.date)
     .map((t) => t.id)

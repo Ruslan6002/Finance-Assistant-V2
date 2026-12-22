@@ -1,3 +1,4 @@
+import { legacyV1, migrateHistory } from "./migration.ts";
 import { outstanding } from "./calendar.ts";
 import { check, of, today, type Row } from "./domain.ts";
 import { verify } from "./schema.ts";
@@ -17,7 +18,7 @@ export async function pack(state: State) {
   const data = JSON.stringify({
     version: 1,
     schema: 1,
-    app: "1.0.0-rc.8",
+    app: "1.0.0-rc.9",
     date: new Date().toISOString(),
     state,
   });
@@ -38,7 +39,9 @@ export async function backup(s: State) {
 }
 export async function restore(f: Blob): Promise<State> {
   check(f.size <= 64e6, "Лимит копии 64 МБ");
-  const { data, checksum } = JSON.parse(await f.text());
+  const raw = JSON.parse(await f.text());
+  if (raw.accounts && !raw.data && !raw.checksum) return legacyV1(raw);
+  const { data, checksum } = raw;
   check(
     typeof data === "string" &&
       (await digest(new TextEncoder().encode(data).buffer)) === checksum,
@@ -62,7 +65,7 @@ export async function restore(f: Blob): Promise<State> {
   );
   verify(state.rows);
   snapshot(state.rows, today());
-  return state;
+  return migrateHistory(state);
 }
 export const clean = (v: string | number) =>
   typeof v === "string" && /^\s*[=+@\-\t\r]/.test(v) ? "'" + v : v;

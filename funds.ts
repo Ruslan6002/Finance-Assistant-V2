@@ -1,3 +1,4 @@
+import { creditState } from "./credit.ts";
 import { asOf, outstanding } from "./calendar.ts";
 import { ledger } from "./ledger.ts";
 import { of, sum, pct, safe, type Row } from "./domain.ts";
@@ -83,15 +84,26 @@ export function snapshot(rows: Row[], date: string) {
     };
   });
   const bills = sum(due);
-  const free = safe(b.liquid - uncovered - sum(due.filter((t) => !t.fund)));
+  const paymentAccount = b.balances.find((a) =>
+    actual.some((t) => t.id === a.id && t.creditAccount),
+  );
+  const loans = creditState(actual, date, paymentAccount?.available || 0);
+  const free = safe(
+    b.liquid - loans.extra - uncovered - sum(due.filter((t) => !t.fund)),
+  );
   return {
     ...b,
+    loans,
     funds,
     free,
     due,
     bills,
     capital: safe(
-      b.assets - b.other - b.debt - sum(due.filter((r) => !r.loan)),
+      b.assets -
+        b.other -
+        b.debt -
+        loans.remaining -
+        sum(due.filter((r) => !r.loan)),
     ),
     uncovered,
   };
