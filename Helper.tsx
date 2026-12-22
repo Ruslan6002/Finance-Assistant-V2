@@ -48,6 +48,9 @@ export function Assistant({
     .filter(
       (t) =>
         !t.planned &&
+        !String(period?.seen || "")
+          .split(",")
+          .includes(t.id) &&
         t.date <= day &&
         !t.partOf &&
         ["Доход", "Премия", "Доход ИП"].includes(String(t.type)),
@@ -64,6 +67,27 @@ export function Assistant({
       msg(String(e));
     }
   }
+  const incoming = candidates.find((t) => t.id === (id || recent?.id));
+  const origin = b.balances.find((x) => x.id === incoming?.account);
+  const sweep =
+    origin?.lock && incoming
+      ? Math.min(
+          origin.available,
+          incoming.amount +
+            of(rs, "tx")
+              .filter(
+                (t) => t.partOf === incoming.id && String(t.type).endsWith("+"),
+              )
+              .reduce((s, x) => s + x.amount, 0),
+        )
+      : 0;
+  if (a && origin && sweep > 0)
+    todo.unshift({
+      name: "Личная часть выплаты",
+      from: origin.id,
+      to: a.id,
+      amount: sweep,
+    });
   const tasks = (
     <>
       {todo.map((x) => (
@@ -120,6 +144,16 @@ export function Assistant({
               {t.date} · {t.name} · {fmt(due)}
             </button>
           ))}
+        {b.loans.latest && (
+          <small>
+            Кредит · {b.loans.next} ·{" "}
+            {b.loans.due
+              ? b.loans.extra
+                ? "добавить " + fmt(b.loans.extra)
+                : "средства внесены"
+              : "уточните сумму по графику"}
+          </small>
+        )}
         {tasks}
       </section>
     );
@@ -131,7 +165,7 @@ export function Assistant({
     ["carShare", "Остаток в авто, %", 70],
     ["savingShare", "Остаток в накопления, %", 20],
   ] as const;
-  const selected = id || recent?.id || "";
+  const selected = candidates.some((x) => x.id === id) ? id : recent?.id || "";
   let plan: ReturnType<typeof proposal> | undefined,
     reason = "";
   if (selected && end)
@@ -154,6 +188,7 @@ export function Assistant({
   return (
     <section className="stack helper">
       <h2>Получена зарплата</h2>
+      {a && <small>Основная карта · {a.name}</small>}
       {error && <p role="alert">{error}</p>}
       <details>
         <summary>Настройки распределения</summary>
@@ -437,6 +472,60 @@ export function Assistant({
             <button onClick={() => open("bill", t)}>
               {t.name} · {t.date} · {status}
             </button>
+            {due > 0 &&
+              of(rs, "tx")
+                .filter(
+                  (x) =>
+                    x.batch &&
+                    !x.bill &&
+                    !x.fund &&
+                    !x.to &&
+                    x.amount === -due &&
+                    x.date.slice(0, 7) === t.date.slice(0, 7) &&
+                    (!t.account || x.account === t.account) &&
+                    !t.loan &&
+                    !x.pair &&
+                    !x.partOf &&
+                    !x.original &&
+                    ["Расход", "Неясно", "Налог"].includes(String(x.type)),
+                )
+                .map((x) => (
+                  <button
+                    key={x.id}
+                    onClick={() =>
+                      run(async () => {
+                        if (
+                          await approve(
+                            "Связать списание " +
+                              x.date +
+                              " с платежом «" +
+                              t.name +
+                              "»?",
+                          )
+                        )
+                          await save(
+                            rs.map((y) =>
+                              y === x
+                                ? {
+                                    ...x,
+                                    bill: t.id,
+                                    fund: t.fund || "",
+                                    type:
+                                      t.profile || x.type === "Налог"
+                                        ? "Налог"
+                                        : "Обязательный",
+                                    cat: x.cat || t.cat || "",
+                                  }
+                                : y,
+                            ),
+                            "Платёж сверён",
+                          );
+                      })
+                    }
+                  >
+                    Связать · {x.date} · {x.name} · {fmt(due)}
+                  </button>
+                ))}
             {due > 0 && (
               <button
                 onClick={() =>

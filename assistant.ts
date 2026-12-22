@@ -81,7 +81,7 @@ export function forecast(rs: Row[], day: string) {
   const capital = sum(
     b.funds.filter((f) => ["Авто", "Обслуживание"].includes(String(f.type))),
   );
-  const monthly = +c.work + (+c.personal || 0);
+  const monthly = (+c.work || 0) + (+c.personal || 0);
   const fuel = fuelPlan(
     rs,
     c,
@@ -121,7 +121,10 @@ export function proposal(rs: Row[], day: string, end: string, id: string) {
   const b = snapshot(list, day);
   const car = forecast(list, day);
   const parts = b.tx.filter((x) => x.partOf === id);
-  const emergency = Number(a.emergency ?? 2000000);
+  const emergency = Number(
+    a.emergency ??
+      (of(rs, "fund").find((f) => f.type === "Аварийный")?.target || 2000000),
+  );
   const rate = Number(a.taxRate ?? 10),
     save = Number(a.saveRate ?? 10);
   const tax =
@@ -175,8 +178,14 @@ export function proposal(rs: Row[], day: string, end: string, id: string) {
     };
   });
   const oilGap = Math.max(0, (car?.oil.target || 0) - (car?.capital || 0));
-  funds[3].topup = Math.max(oilGap, funds[3].topup);
+
   const old = of(rs, "period").find((x) => !x.closed);
+  check(
+    !String(old?.seen || "")
+      .split(",")
+      .includes(id),
+    "Уже учтено в начале периода",
+  );
   const own = t.amount + sum(parts.filter((x) => String(x.type).endsWith("+")));
   const carry =
     old &&
@@ -199,7 +208,45 @@ export function accept(
   values: number[],
 ) {
   const { list, old, funds, a, save } = proposal(rs, day, end, id);
-  let rows = old ? closePlan(list, old, day, new Map()) : list;
+
+  const closed = old
+    ? closePlan(
+        list.map((x) =>
+          x.id === id || x.partOf === id ? { ...x, period: "" } : x,
+        ),
+        {
+          ...old,
+          seen:
+            String(old.seen || "") +
+            "," +
+            [id, ...list.filter((x) => x.partOf === id).map((x) => x.id)].join(
+              ",",
+            ),
+        },
+        day,
+        new Map(),
+      )
+    : list;
+  let rows = closed;
+  if (old) {
+    const prior = snapshot(
+      list.filter((x) => x.id !== id && x.partOf !== id),
+      day,
+    );
+    rows = rows.map((x) =>
+      x.id === old.id
+        ? {
+            ...x,
+            summary: JSON.stringify({
+              ...JSON.parse(String(x.summary)),
+              assets: prior.assets,
+              free: prior.free,
+              carry: prior.free,
+            }),
+          }
+        : x,
+    );
+  }
   rows = rows.map((t) => (t.id === id ? { ...t, planned: 1 } : t));
   const p = row("period", {
     name: "До зарплаты",
@@ -208,6 +255,9 @@ export function accept(
     rate: save,
     salarySource: id,
   });
+  rows = rows.map((t) =>
+    t.id === id || t.partOf === id ? { ...t, period: p.id } : t,
+  );
   for (const [i, item] of funds.entries()) {
     const n = values[i];
     check(Number.isSafeInteger(n) && n >= 0, "Проверьте распределение");
@@ -222,10 +272,20 @@ export function accept(
       });
       rows.push(f);
     }
+    if (!f.account && item.dest)
+      rows = rows.map((x) =>
+        x.id === f!.id ? { ...x, account: item.dest } : x,
+      );
     if (i === 1) p.fund = f.id;
     if (i === 4)
       rows = rows.map((x) =>
-        x.id === f!.id ? { ...x, target: a.emergency ?? 2000000 } : x,
+        x.id === f!.id
+          ? { ...x, target: a.emergency ?? (x.target || 2000000) }
+          : x,
+      );
+    if (i === 3 && of(rows, "car").length === 1)
+      rows = rows.map((x) =>
+        x.k === "car" && !x.maintenance ? { ...x, maintenance: f!.id } : x,
       );
     if (i === 2 && of(rows, "car").length === 1)
       rows = rows.map((x) => (x.k === "car" ? { ...x, fund: f!.id } : x));
@@ -295,4 +355,26 @@ export function obligations(rs: Row[], day: string) {
                 : "Запланирован",
       };
     });
+}
+
+// Coverage is a view of the ledger, never another asset or a second deduction.
+export function coverage(rs: Row[], day: string) {
+  const b = snapshot(rs, day);
+  const remaining = new Map(
+    b.balances.map((a) => [a.id, Math.max(0, a.availableForFunds)]),
+  );
+  let liquid = Math.max(0, b.liquid);
+  const result = new Map<string, number>();
+  for (const f of b.funds) {
+    const account = String(f.account || primary(rs)?.id || "");
+    const locked = rs.some((x) => x.id === account && x.lock);
+    const left = remaining.get(account) || 0;
+    const held = locked
+      ? f.covered
+      : Math.min(Math.max(0, f.amount), left, liquid);
+    if (!locked) liquid -= held;
+    remaining.set(account, left - held);
+    result.set(f.id, Math.max(0, f.amount - held));
+  }
+  return result;
 }

@@ -1224,3 +1224,179 @@ test("ambiguous funds require explicit selection and keep their combined reserve
     /Несколько фондов/,
   );
 });
+
+import * as helper from "./assistant.ts";
+test("emergency draw preserves living balance and next payday restores only gap", () => {
+  const a = row("account", { name: "Freedom Super Card" }),
+    date = a.date;
+  const f = row("fund", { type: "Аварийный", account: a.id });
+  const rows = [
+    a,
+    f,
+    row("tx", { type: "Начальный", account: a.id, amount: 10000000 }),
+    row("allocation", { fund: f.id, amount: 2000000 }),
+  ];
+  assert.equal(
+    helper.primary([dep, row("account", { creditAccount: 1 }), a])?.id,
+    a.id,
+  );
+  assert.equal(helper.source(rows, "Продукты"), "");
+  rows.push(
+    row("tx", {
+      type: "Расход",
+      account: a.id,
+      fund: helper.source(rows, "Непредвиденные"),
+      amount: -500000,
+    }),
+  );
+  const b = snapshot(rows, date);
+  assert.deepEqual(
+    [b.free, b.assets, b.funds[0].amount],
+    [8000000, 9500000, 1500000],
+  );
+  const t = row("tx", { type: "Доход", account: a.id, amount: 5000000 });
+  const p = helper.proposal([...rows, t], date, add(date, 30), t.id);
+  assert.equal(p.funds[4].topup, 500000);
+  assert.throws(() =>
+    helper.accept(
+      [...rows, t],
+      date,
+      add(date, 30),
+      t.id,
+      [0, 0, 0, 0, 50000000],
+    ),
+  );
+});
+test("twelve payroll cycles, savings transfers and durable emergency fund", () => {
+  const a = row("account", {
+      name: "Card",
+      date: "2025-01-01",
+      carShare: 0,
+      savingShare: 0,
+    }),
+    d = row("account", { date: a.date, lock: 1, purpose: "Личные накопления" });
+  let rows = [a, d];
+  for (let i = 1; i <= 12; i++) {
+    const date = "2025-" + String(i).padStart(2, "0") + "-01",
+      end = add(date, 32).slice(0, 7) + "-01";
+    const t = row("tx", {
+      date,
+      account: a.id,
+      type: "Доход",
+      amount: 10000000,
+    });
+    rows.push(t);
+    const x = helper.proposal(rows, date, end, t.id);
+    assert.equal(x.funds[4].topup, i === 1 ? 2000000 : 0);
+    rows = helper.accept(
+      rows,
+      date,
+      end,
+      t.id,
+      x.funds.map((f) => f.topup),
+    );
+    verify(rows);
+    assert.throws(() => helper.proposal(rows, date, end, t.id));
+    const action = helper.actions(rows, date);
+    assert.equal(action.length, 1);
+    assert.equal(action[0].amount, 1000000);
+    rows.push(
+      row("tx", {
+        date,
+        account: a.id,
+        to: d.id,
+        type: "Перевод",
+        amount: -1000000,
+      }),
+    );
+    assert.equal(helper.actions(rows, date).length, 0);
+    const s = snapshot(rows, date);
+    assert.equal(s.assets, i * 10000000);
+    assert.equal(s.free, i * 9000000 - 2000000);
+  }
+  assert.equal(of(rows, "period").filter((t) => t.closed).length, 11);
+});
+test("advance payment by obligation month and partial recurring bills", () => {
+  const st = row("statement", {
+    date: "2025-01-01",
+    debts: "[]",
+    dueDate: "2025-02-10",
+    dueAmount: 10000,
+  });
+  const t = row("tx", {
+    type: "Платёж кредита",
+    dueMonth: "2025-02",
+    amount: -6000,
+    date: "2025-01-18",
+  });
+  assert.equal(creditState([st, t], t.date, 3000).extra, 1000);
+  const q = row("bill", {
+    amount: 9000,
+    date: "2025-01-31",
+    start: "2025-01-01",
+    repeat: "Ежемесячно",
+  });
+  const all = helper.schedule(
+    [q, row("tx", { bill: q.id, amount: -5000, date: t.date })],
+    t.date,
+    "2025-03-01",
+  );
+  assert.equal(helper.obligations(all, t.date)[0].due, 4000);
+  assert.equal(helper.obligations(all, t.date)[1].t.date, "2025-02-28");
+});
+test("one manual salary and both sides of transfer survive statement sync", () => {
+  const t = tx("Доход", 1000, { salary: 1 }),
+    m = tx("Перевод", -100, { task: 1, to: dep.id });
+  let rows = split([card, dep, t, m], t, 20000, "Топливо +", "");
+  for (const [a, n, source] of [
+    [card, "1000", t],
+    [card, "-100", m],
+    [dep, "100", m],
+  ] as const) {
+    const hash = crypto.randomUUID(),
+      sheet = parse(
+        [
+          ["Дата", "Сумма"],
+          [card.date, n],
+        ],
+        hash,
+      );
+    sheet.account = a.id;
+    const match = preview(sheet, rows).matches[0];
+    assert.ok(match.candidates.some((x) => x.id === source.id));
+    sheet.choices[match.r.id] = source.id;
+    rows = merge(sheet, rows);
+    assert.equal(merge(sheet, rows), rows);
+  }
+  assert.equal(snapshot(rows, card.date).assets, 100000);
+  assert.equal(of(rows, "tx").length, 3);
+});
+test("covered loan rolls only after recorded payment and confirmed repeat", () => {
+  const st = row("statement", {
+    date: "2025-01-01",
+    debts: JSON.stringify([{ balance: 100000, contract: "test" }]),
+    dueDate: "2025-01-10",
+    monthlyCredit: 1,
+    dueAmount: 5000,
+  });
+  assert.equal(creditState([st], "2025-01-08", 5000).extra, 0);
+  const t = row("tx", { date: "2025-01-10", route: "payment", amount: -5000 });
+  const next = creditState([st, t], "2025-01-18", 1200);
+  assert.deepEqual([next.next, next.extra], ["2025-02-10", 3800]);
+});
+test("two envelopes cannot claim the same card coverage", () => {
+  const x = row("fund", { account: card.id }),
+    y = row("fund", { account: card.id });
+  const gaps = helper.coverage(
+    [
+      card,
+      tx("Начальный", 100),
+      x,
+      y,
+      row("allocation", { fund: x.id, amount: 7500 }),
+      row("allocation", { fund: y.id, amount: 5000 }),
+    ],
+    card.date,
+  );
+  assert.deepEqual([...gaps.values()], [0, 2500]);
+});

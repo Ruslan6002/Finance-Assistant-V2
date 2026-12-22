@@ -124,6 +124,10 @@ export function Modal({
   useLayoutEffect(() => {
     const d = ref.current!;
     d.showModal();
+    if (kind === "tx" && !editing)
+      d.querySelector<HTMLInputElement>("input[name=amount]")?.focus({
+        preventScroll: true,
+      });
     d.querySelector<HTMLInputElement>(".answer")?.select();
     return () => d.close();
   }, []);

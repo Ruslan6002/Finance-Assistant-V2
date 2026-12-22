@@ -1,3 +1,4 @@
+import { eligible, primary } from "./assistant.ts";
 import { useState } from "react";
 import { Modal, approve, notify } from "./dialogs.tsx";
 import { of, cash, check, type Row } from "./domain.ts";
@@ -39,9 +40,11 @@ export function Setup({
     [dest, choose] = useState(""),
     [choices, resolve] = useState<Record<string, string>>({}),
     [values, edit] = useState<Record<string, string>>({}),
-    [ipRate, tax] = useState("10"),
-    [savings, saveRate] = useState("10"),
-    [required, obligations] = useState("0"),
+    [ipRate, tax] = useState(String(primary(initial)?.taxRate ?? 10)),
+    [savings, saveRate] = useState(String(primary(initial)?.saveRate ?? 10)),
+    [required, obligations] = useState(
+      String(Number(primary(initial)?.required || 0) / 100),
+    ),
     [amounts, reserve] = useState(reserveTypes.map(() => "")),
     [end, payday] = useState("");
   const accounts = of(rs, "account"),
@@ -102,8 +105,21 @@ export function Setup({
     warning = "";
   if (step)
     try {
+      const card = primary(rs);
+      const taxRate = cash(ipRate) / 100,
+        saveRate = cash(savings) / 100,
+        requiredAmount = cash(required || 0);
+      if (
+        Math.min(taxRate, saveRate, requiredAmount) < 0 ||
+        Math.max(taxRate, saveRate) > 100
+      )
+        throw Error("Проверьте проценты");
       list = distribute(
-        rs,
+        rs.map((x) =>
+          x.id === card?.id
+            ? { ...x, taxRate, saveRate, required: requiredAmount }
+            : x,
+        ),
         day,
         amounts.map((x) => cash(x || 0)),
         end,
@@ -163,6 +179,29 @@ export function Setup({
         {!step ? (
           <>
             <h3>Карты и депозиты</h3>
+            {primary(rs) && (
+              <label>
+                Основная карта
+                <select
+                  value={primary(rs)?.id}
+                  onChange={(e) =>
+                    set(
+                      rs.map((x) =>
+                        x.k === "account"
+                          ? { ...x, primary: Number(x.id === e.target.value) }
+                          : x,
+                      ),
+                    )
+                  }
+                >
+                  {accounts.filter(eligible).map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               Выберите счёт
               <select value={a.id} onChange={(e) => pick(e.target.value)}>
@@ -279,7 +318,13 @@ export function Setup({
                   patch({
                     purpose: e.target.value,
                     lock: Number(
-                      e.target.value !== purposes[0] || a.type === "Депозит",
+                      ![
+                        "Промежуточный",
+                        "Дополнительный",
+                        purposes[0],
+                      ].includes(e.target.value) ||
+                        a.type === "Депозит" ||
+                        !!a.creditAccount,
                     ),
                   })
                 }

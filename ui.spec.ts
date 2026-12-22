@@ -554,3 +554,44 @@ test("Счета, распределение и активация бюджет�
   await expect(p.locator("h1")).toContainText("800");
   await expect(p.getByText("Основная", { exact: false }).first()).toBeVisible();
 });
+test("salary plan, emergency draw and replenishment", async ({ page: p }) => {
+  await p.goto("./");
+  const click = (name: string) =>
+    p.getByRole("button", { name, exact: true }).click();
+  await click("+ Создать счёт");
+  await p.locator("[name=name]").fill("Freedom Super Card");
+  await click("Сохранить");
+  async function payroll(days: number) {
+    await click("Финансы");
+    await p.getByText("Ввести вручную или загрузить Excel").click();
+    await p
+      .locator(".helper [name=amount]")
+      .fill(days === 30 ? "100000" : "120000");
+    await click("Записать поступление");
+    await p
+      .locator(".helper label")
+      .filter({ hasText: "Следующая зарплата" })
+      .locator("input")
+      .fill(new Date(Date.now() + days * 86400000).toISOString().slice(0, 10));
+  }
+  await payroll(30);
+  await click("Подтвердить план");
+  await click("Подтвердить");
+  await expect(p.locator("h1")).toContainText("70 000");
+  await click("Расход");
+  await expect(p.locator("dialog [name=amount]")).toBeFocused();
+  await p.locator("dialog [name=amount]").fill("5000");
+  await p.getByRole("button", { name: /Непредвиденные/ }).click();
+  await click("Сохранить");
+  await click("Подтвердить");
+  await expect(p.locator("dialog")).toHaveCount(0);
+  await expect(p.locator("h1")).toContainText("70 000");
+  await payroll(60);
+  await expect(
+    p
+      .locator(".helper label")
+      .filter({ hasText: "Аварийный резерв" })
+      .locator("input")
+      .last(),
+  ).toHaveValue("5000");
+});

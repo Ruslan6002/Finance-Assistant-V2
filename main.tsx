@@ -1,5 +1,5 @@
 import { Assistant } from "./Helper.tsx";
-import { primary, source, forecast } from "./assistant.ts";
+import { primary, source, forecast, coverage } from "./assistant.ts";
 import { PayrollView } from "./payrollView.tsx";
 import { payrollRows, type Payroll } from "./payroll.ts";
 import { digest } from "./files.ts";
@@ -478,7 +478,7 @@ function App() {
       if (r.type === "Заправка" && !r.fund)
         r.fund = find(r.car)?.fund || source(rs, "Топливо");
     }
-    if (k === "period") r.rate = 10;
+    if (k === "period") r.rate = Number(primary(rs)?.saveRate ?? 10);
     if (k === "profile") r.rate = 0;
     if (k === "bill") r.start = x.start || day;
     E(r);
@@ -504,6 +504,13 @@ function App() {
         if (r.type !== "ТО") r.service = "";
         if (!["Начальный", "Коррекция", "Неясно"].includes(String(r.type)))
           r.amount = Math.abs(r.amount) * (debit(String(r.type)) ? -1 : 1);
+        if (r.type === "Перевод" && r.task)
+          check(
+            r.account !== r.to &&
+              Math.abs(r.amount) <=
+                (b.balances.find((x) => x.id === r.account)?.available || 0),
+            "Недостаточно средств на счёте",
+          );
         if (r.type !== "Перевод") {
           r.to = "";
           r.arrival = "";
@@ -535,6 +542,24 @@ function App() {
           !(await approve("Использовать защищённый счёт?"))
         )
           return;
+        if (!exists && r.amount < 0 && !r.bill && r.type === "Расход") {
+          const matches = b.due.filter(
+            (x) =>
+              x.amount === -r.amount &&
+              x.cat &&
+              x.cat === r.cat &&
+              (!x.account || x.account === r.account) &&
+              !x.loan,
+          );
+          if (
+            matches.length === 1 &&
+            (await approve("Зачесть в платёж «" + matches[0].name + "»?"))
+          ) {
+            r.bill = matches[0].id;
+            r.fund = matches[0].fund || "";
+            r.type = matches[0].profile ? "Налог" : "Обязательный";
+          }
+        }
         localStorage.last = r.account;
         if (
           r.fund &&
@@ -598,18 +623,36 @@ function App() {
       let rows = exists ? replace(r) : [...rs, r];
       if (r.k === "bill" && exists) {
         const children = new Set([r.id]);
-        for (const x of get("bill"))
+        for (const x of get("bill").sort((a, b) =>
+          a.date.localeCompare(b.date),
+        ))
           if (children.has(String(x.previous))) children.add(x.id);
+        const protectedIds = new Set(get("tx").map((t) => t.bill));
+        for (const x of get("bill").sort((a, b) =>
+          b.date.localeCompare(a.date),
+        ))
+          if (protectedIds.has(x.id)) protectedIds.add(x.previous);
         rows = rows.filter(
           (x) =>
-            x.id === r.id ||
             !children.has(x.id) ||
-            rs.some((y) => y.bill === x.id || y.previous === x.id) ||
-            r.repeat !== "Разово",
+            x.id === r.id ||
+            protectedIds.has(x.id) ||
+            x.date < day,
         );
       }
       if (r.k === "bill" && r.repeat !== "Разово")
         rows.push(...expand(rows, String(active?.end || add(day, 32))));
+      if (
+        r.k === "bill" &&
+        !r.loan &&
+        !r.profile &&
+        r.account &&
+        find(r.account)?.creditAccount &&
+        b.loans.latest
+      )
+        throw Error(
+          "Используйте «Кредиты → Подтвердить платёж», чтобы не дублировать график.",
+        );
       if (r.k === "allocation" && r.amount > 0)
         check(
           snapshot(rows, day).free >= Math.min(0, b.free),
@@ -925,6 +968,16 @@ function App() {
                 </label>
               );
             })}
+          {k === "tx" && r.type === "Платёж кредита" && (
+            <label>
+              Месяц обязательства
+              <input
+                type="month"
+                name="dueMonth"
+                defaultValue={String(r.dueMonth || r.date.slice(0, 7))}
+              />
+            </label>
+          )}
           {simple && (
             <button
               type="button"
@@ -1653,11 +1706,20 @@ function App() {
         ),
       ),
     );
+  const gaps = coverage(rs, at);
   const funds = b.funds.map((f) => {
     const r = find(f.id)!;
     return (
       <div key={r.id}>
-        {line(r, fmt(f.amount), "Покрыто депозитом " + fmt(f.covered))}
+        {line(
+          r,
+          fmt(f.amount),
+          "На счёте хранения " +
+            fmt(Math.max(0, f.amount - (gaps.get(f.id) || 0))),
+        )}
+        {!!gaps.get(f.id) && (
+          <small>Не хватает на счёте хранения · {fmt(gaps.get(f.id)!)}</small>
+        )}
         <small>
           {name(f.account) || primary(rs)?.name || "Общие средства"} · цель{" "}
           {r.target ? fmt(+r.target) : "не задана"} · не хватает{" "}
@@ -1684,6 +1746,36 @@ function App() {
               fmt(Math.max(0, f.amount - f.covered)),
             )}
             {metric("Связанные обязательства", fmt(f.obligations))}
+            {metric(
+              "Пополнения",
+              fmt(
+                sum(
+                  rs.filter(
+                    (x) =>
+                      x.fund === f.id &&
+                      x.date <= at &&
+                      ["allocation", "tx"].includes(x.k) &&
+                      x.type !== "Перевод" &&
+                      x.amount > 0,
+                  ),
+                ),
+              ),
+            )}
+            {metric(
+              "Использовано",
+              fmt(
+                -sum(
+                  rs.filter(
+                    (x) =>
+                      x.fund === f.id &&
+                      x.date <= at &&
+                      ["allocation", "tx"].includes(x.k) &&
+                      x.type !== "Перевод" &&
+                      x.amount < 0,
+                  ),
+                ),
+              ),
+            )}
             {r.account && (
               <button onClick={() => go(1, String(r.account))}>
                 Счёт · {name(r.account)}
@@ -2498,6 +2590,12 @@ function App() {
                       save(
                         replace({
                           ...b.loans.latest!,
+                          monthlyCredit: Number(
+                            dueAmount > 0 &&
+                              (await approve(
+                                "Повторять подтверждённую сумму ежемесячно до 10 числа? Отмена — только этот месяц.",
+                              )),
+                          ),
                           dueDate: date,
                           dueAmount,
                         }),
@@ -3238,7 +3336,25 @@ function App() {
                   fmt(-last.amount / +last.liters) + "/л",
                 )}
               {metric("Фонд", fmt(balance))}
-              {metric("Прогноз топлива", cost ? fmt(cost) : "Укажите план")}
+              {metric(
+                f.rate ? "Прогноз топлива" : "Предварительный план",
+                cost ? fmt(cost) : "Укажите план",
+              )}
+              {!f.rate && last && (
+                <small>
+                  До второго полного бака · ориентир по норме 10 л/100 км и
+                  последней цене{" "}
+                  {+c.work || +c.personal
+                    ? fmt(
+                        Math.round(
+                          (((+c.work || 0) + (+c.personal || 0)) *
+                            (-last.amount / +last.liters)) /
+                            10,
+                        ),
+                      )
+                    : "после ввода пробега"}
+                </small>
+              )}
               {!!cost && metric("Личная доплата после фонда", fmt(topup))}
               {metric("Средняя цена литра", fmt(f.price))}
               {metric(
