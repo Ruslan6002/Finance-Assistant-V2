@@ -1400,3 +1400,113 @@ test("two envelopes cannot claim the same card coverage", () => {
   );
   assert.deepEqual([...gaps.values()], [0, 2500]);
 });
+
+import { finish, defaultPairs } from "./sync.ts";
+test("Kaspi regenerated file cannot override protected matches; new occurrences survive", () => {
+  const lines = [
+    ["date", "amount", "name"],
+    [card.date, "-12", "Покупка Кафе"],
+  ];
+  const s = {
+    ...parse(lines, "original"),
+    gold: true,
+    accountKey: "SYNTH",
+    name: "Kaspi Gold",
+  };
+  const rows = merge(s, []);
+  const next = {
+    ...s,
+    hash: "overlap",
+    choices: { "overlap-0": "add" },
+    data: [...s.data, ...s.data],
+  };
+  const m = preview(next, rows).matches;
+  assert.deepEqual(
+    m.map((x) => x.choice),
+    ["skip", "add"],
+  );
+  const result = merge(next, rows);
+  verify(result);
+  assert.equal(of(result, "account").length, 1);
+  assert.equal(of(result, "tx").length, 2);
+  assert.equal(snapshot(result, card.date).expenses, 2400);
+  assert.equal(of(result, "tx")[0].cat, "Кафе");
+  assert.equal(merge(next, result), result);
+});
+test("incoming ID of linked transfer is occupied; conflicting source data fails before commit", () => {
+  const t = tx("Перевод", -20, { to: dep.id, arrivalId: "in", bankId: "out" });
+  const rows = [card, dep, t];
+  const sheet = parse(
+    [
+      ["date", "amount", "ID"],
+      [card.date, "20", "in"],
+    ],
+    "second",
+  );
+  sheet.account = dep.id;
+  sheet.choices["second-0"] = "add";
+  assert.equal(of(merge(sheet, rows), "tx").length, 1);
+  sheet.data[0][1] = "21";
+  assert.throws(() => merge(sheet, rows), /Конфликт ID/);
+  assert.equal(rows.length, 3);
+});
+test("one-sided Kaspi payment waits; later payment account confirms without expense", () => {
+  const s = {
+    ...parse(
+      [
+        ["date", "amount", "name"],
+        [card.date, "-25", "Перевод на свой кредит"],
+      ],
+      "single",
+    ),
+    gold: true,
+    account: card.id,
+  };
+  const initial = [card, dep];
+  const list = merge(s, initial);
+  assert.equal(ledger(list).expenses, 0);
+  assert.equal(of(list, "tx")[0].type, "Неясно");
+  const withOther = [
+    ...list,
+    tx("Неясно", 25, { account: dep.id, route: "creditIn", structured: 1 }),
+  ];
+  const options = defaultPairs(withOther, list);
+  assert.equal(options[0].auto, true);
+  const out = finish(list, withOther, [options[0].id], card.date);
+  verify(out.list);
+  assert.deepEqual(
+    [ledger(out.list).assets, out.earned, out.expenses, out.transfers],
+    [0, 0, 0, 1],
+  );
+});
+test("statement reconciliation preserves manual fields and automatically funds new fuel", () => {
+  const f = row("fund", { type: "Топливо", account: card.id }),
+    m = tx("Расход", -10, { name: "Кафе", cat: "Моя категория" });
+  const initial = [
+    card,
+    f,
+    tx("Начальный", 100),
+    row("allocation", { amount: 3000, fund: f.id }),
+    m,
+  ];
+  const s = {
+    ...parse(
+      [
+        ["date", "amount", "name"],
+        [card.date, "-10", "Кафе"],
+        [card.date, "-20", "Покупка АЗС"],
+        [card.date, "2", "Возврат покупки"],
+      ],
+      "sync",
+    ),
+    gold: true,
+    account: card.id,
+  };
+  const out = finish(initial, merge(s, initial), [], card.date);
+  verify(out.list);
+  assert.equal(out.list.find((x) => x.id === m.id)?.cat, m.cat);
+  assert.deepEqual(
+    [out.added, out.expenses, snapshot(out.list, card.date).funds[0].amount],
+    [2, 1800, 1000],
+  );
+});

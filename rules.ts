@@ -17,7 +17,9 @@ export function apply(rs: Row[], rule: Row) {
   );
 }
 export function pairs(rs: Row[]) {
-  const a = of(rs, "tx").filter((t) => !t.to && !t.car && !t.bill && !t.fund);
+  const a = of(rs, "tx").filter(
+    (t) => !t.to && !t.car && !t.bill && !t.fund && !t.partOf && !t.feeOf,
+  );
   return a
     .filter(
       (t) =>
@@ -35,6 +37,16 @@ export function pairs(rs: Row[]) {
                 ((t.route === "creditOut" &&
                   u.route === "creditIn" &&
                   t.amount === -u.amount) ||
+                  (t.route === "transfer" &&
+                    t.amount === -u.amount &&
+                    u.route === "cardIn") ||
+                  (["deposit", "depositOut", "savings"].includes(
+                    String(t.route),
+                  ) &&
+                    ["savings", "transfer", "deposit"].includes(
+                      String(u.route),
+                    ) &&
+                    t.amount === -u.amount) ||
                   (t.route === "toDeposit" &&
                     u.route === "deposit" &&
                     t.amount === -u.amount) ||

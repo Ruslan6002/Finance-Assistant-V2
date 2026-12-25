@@ -152,15 +152,18 @@ export function ledger(rs: Row[], date = "9999-12-31") {
       (!!latest.diff ||
         (confirmed &&
           !!a.unanchored &&
-          (!latest.opening ||
-            bankMoney(latest.closing) !==
-              safe(
-                sum(
-                  tx.filter((t) => t.date <= latest.end),
+          bankMoney(latest.closing) !==
+            safe(
+              sum(
+                tx.filter(
                   (t) =>
-                    t.to === a.id && t.arrival > latest.end ? 0 : move(t, a.id),
-                ) + Number(a.adjustment),
-              ))));
+                    t.date <= latest.end &&
+                    !(t.account === a.id && t.pendingBatch === latest.id),
+                ),
+                (t) =>
+                  t.to === a.id && t.arrival > latest.end ? 0 : move(t, a.id),
+              ) + Number(a.adjustment),
+            )));
     const incomplete =
         review ||
         (!confirmed && !!a.needsReview) ||

@@ -43,6 +43,7 @@ export function confirmBalance(
           ...a,
           confirmedAt: day,
           adjustment: safe(amount - b.turnover),
+          holdsIncluded: Number(net),
           netHold: net ? Number(a.hold || 0) : 0,
           holdSource: b.source,
         }

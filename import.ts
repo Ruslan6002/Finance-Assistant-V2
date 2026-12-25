@@ -90,7 +90,28 @@ export function parse(lines: string[][], hash: string, report = false) {
   };
 }
 export type Sheet = ReturnType<typeof parse>;
+export function knownAccount(s: Sheet, rs: Row[]) {
+  if (!s.accountKey || s.report) return "";
+  const same = of(rs, "account").filter(
+    (a) =>
+      a.accountKey === s.accountKey ||
+      String(a.aliases || "")
+        .split(",")
+        .includes(s.accountKey),
+  );
+  check(
+    same.length <= 1,
+    "Счёт привязан к нескольким картам. Объедините дубли.",
+  );
+  return same[0]?.id || "";
+}
 export function preview(s: Sheet, rs: Row[]) {
+  const known = knownAccount(s, rs);
+  check(
+    !known || !s.account || known === s.account,
+    "Выписка уже привязана к другому счёту",
+  );
+  if (known && !s.account) s = { ...s, account: known };
   const account = s.account || s.hash + "a";
   const batch = row("statement", {
     id: s.hash,
@@ -174,6 +195,16 @@ export function preview(s: Sheet, rs: Row[]) {
       const count = (occurrences.get(key) || 0) + 1;
       occurrences.set(key, count);
       r.bankId = key + "#" + count;
+      if (s.gold && amount < 0 && /^перевод/i.test(r.name)) {
+        r.type = "Неясно";
+        r.route = "transfer";
+      }
+      if (
+        s.gold &&
+        amount > 0 &&
+        /с карты другого банка|своего депозита/i.test(r.name)
+      )
+        r.route = "cardIn";
       if (/QAZAQ OIL|А[З3]С|\bAZS\b/i.test(r.name)) r.cat = "Топливо";
       if (s.gold && amount < 0) {
         if (/перевод на свой.*кредит/i.test(r.name)) {
@@ -192,6 +223,41 @@ export function preview(s: Sheet, rs: Row[]) {
     const signal = signs[norm(r.name)];
     if (typeof signal === "string" && amount < 0 === (signal === "Комиссия"))
       r.type = signal;
+    if (
+      amount > 0 &&
+      /возврат (покупки|оплаты|за покупку)|отмена покупки|^refund\b/i.test(
+        r.name,
+      )
+    )
+      r.type = "Возврат покупки";
+    else if (
+      amount > 0 &&
+      /^(заработная плата|зачисление зарплаты|зарплата)( |$)/i.test(r.name)
+    )
+      r.type = "Доход";
+    else if (amount < 0 && /^комиссия( |$)/i.test(r.name)) r.type = "Комиссия";
+    if (amount > 0 && /возврат (?:долга|займа)/i.test(r.name)) {
+      r.type = "Неясно";
+      r.cat = "Возврат долга · уточнить заём";
+    }
+    if (amount > 0 && /чужие (?:деньги|средства)/i.test(r.name))
+      r.type = "Чужие";
+    if (r.type === "Расход" && !r.cat)
+      for (const [re, cat] of [
+        [/супермаркет|magnum|small supermarket|продукты/i, "Продукты"],
+        [/кафе|coffee|ресторан/i, "Кафе"],
+        [/мобильная связь|сотовая связь/i, "Связь"],
+        [/интернет-провайдер|домашний интернет/i, "Интернет"],
+        [/автозапчаст|запчасти/i, "Запчасти"],
+        [/подписка/i, "Подписки"],
+        [/замена масла/i, "Обслуживание"],
+      ] as const)
+        if (re.test(r.name)) {
+          r.cat = cat;
+          break;
+        }
+    if (r.type === "Комиссия") r.cat = "Комиссии";
+    if (r.type === "Налог") r.cat = "Налоги";
     const fee = bankMoney(get("fee") || 0);
     return fee
       ? [
@@ -199,6 +265,7 @@ export function preview(s: Sheet, rs: Row[]) {
           row("tx", {
             date,
             id: id + "f",
+            bankId: r.bankId ? "fee/" + r.bankId : "",
             amount: -Math.abs(fee),
             type: "Комиссия",
             account,
@@ -247,6 +314,10 @@ export function preview(s: Sheet, rs: Row[]) {
     }
   }
   const seenBankIds = new Set();
+  const frequencies = new Map<string, number>();
+  const keyOf = (r: Row) => r.date + "/" + r.amount;
+  for (const r of rows)
+    frequencies.set(keyOf(r), (frequencies.get(keyOf(r)) || 0) + 1);
   const matches = rows.map((r) => {
     if (r.bankId) {
       check(!seenBankIds.has(r.bankId), "Повтор ID в файле. Проверьте выписку");
@@ -263,23 +334,50 @@ export function preview(s: Sheet, rs: Row[]) {
       Number(t.time === r.time) +
       Number(t.party === r.party);
     candidates.sort((a, b) => score(b) - score(a));
-    const exact =
-      candidates.find(
-        (t) =>
-          t.to === account &&
-          r.bankId &&
-          r.bankId === t.arrivalId &&
-          (t.arrival || t.date) === r.date &&
-          -t.amount === r.amount,
-      ) ||
-      candidates.find(
-        (t) =>
-          t.account === account &&
-          r.bankId &&
-          t.bankId === r.bankId &&
-          r.amount === (t.original || t.amount) &&
-          r.date === t.date,
+    const exact = r.bankId ? index.get("id/" + r.bankId)?.[0] : undefined;
+    if (exact) {
+      const incoming = exact.to === account;
+      const original =
+        incoming && exact.pair ? JSON.parse(String(exact.pair))[1] : undefined;
+      const when = incoming
+        ? original?.date || exact.arrival || exact.date
+        : exact.date;
+      check(
+        (when === r.date || (incoming && exact.arrival === r.date)) &&
+          (incoming ? -exact.amount : exact.original || exact.amount) ===
+            r.amount,
+        "Конфликт ID: дата или сумма отличаются. Проверьте выписку.",
       );
+    }
+    const single =
+      candidates.length === 1 && frequencies.get(keyOf(r)) === 1
+        ? candidates[0]
+        : undefined;
+    const manual =
+      single &&
+      !s.report &&
+      !single.partOf &&
+      !single.feeOf &&
+      !single.pendingBatch &&
+      !(single.to === account ? single.arrivalId : single.bankId) &&
+      (single.salary ||
+        single.task ||
+        single.bill ||
+        (single.name && norm(single.name) === norm(r.name)) ||
+        (single.time && single.time === r.time));
+    const distinct =
+      (s.gold || s.structured) &&
+      candidates.length > 0 &&
+      candidates.every((t) => {
+        const id = String(
+          t.to === account ? t.arrivalId || "" : t.bankId || "",
+        );
+        return (
+          id &&
+          id !== r.bankId &&
+          id.split("]#")[0] === String(r.bankId).split("]#")[0]
+        );
+      });
     const authorization =
       candidates.length === 1 &&
       candidates[0].pendingBatch &&
@@ -291,21 +389,25 @@ export function preview(s: Sheet, rs: Row[]) {
     return {
       r,
       candidates,
-      choice:
-        s.choices[r.id] ??
-        (exact
-          ? "skip"
-          : authorization
+      duplicate: !!exact,
+      choice: exact
+        ? "skip"
+        : (s.choices[r.id] ??
+          (authorization
             ? authorization.id
-            : candidates.length
-              ? ""
-              : "add"),
+            : manual
+              ? single!.id
+              : distinct || !candidates.length
+                ? "add"
+                : "")),
     };
   });
   return { batch, rows, diff, matches };
 }
 export function merge(s: Sheet, rs: Row[]) {
   if (rs.some((r) => r.hash === s.hash)) return rs;
+  const known = knownAccount(s, rs);
+  if (known && !s.account) s = { ...s, account: known };
   if (s.debts)
     return [
       ...rs,
@@ -470,6 +572,44 @@ export function merge(s: Sheet, rs: Row[]) {
   }
   if (
     s.pending &&
+    batch.end &&
+    !of(rs, "statement").some((x) => x.account === account && x.end > batch.end)
+  ) {
+    const pending = JSON.parse(s.pending) as string[][];
+    result = result.map((t) => {
+      if (t.k !== "tx" || t.account !== account || !t.pendingBatch) return t;
+      const i = pending.findIndex(
+        (x) =>
+          x[0] === t.date &&
+          bankMoney(x[1]) === t.amount &&
+          norm(x[2]) === norm(t.name),
+      );
+      if (i < 0) return t;
+      pending.splice(i, 1);
+      return { ...t, pendingBatch: batch.id };
+    });
+    const a = result.find((t) => t.id === account);
+    if (
+      a?.confirmedAt &&
+      a.confirmedAt <= batch.end &&
+      (a.holdsIncluded ||
+        (a.holdsIncluded === undefined && Number(a.netHold) > 0)) &&
+      reconcile(result, batch) === 0
+    ) {
+      result = result.map((t) =>
+        t === a
+          ? {
+              ...a,
+              holdSource: batch.id,
+              holdsIncluded: 1,
+              netHold: Number(a.hold || 0),
+            }
+          : t,
+      );
+    }
+  }
+  if (
+    s.pending &&
     matches.some((m) => m.r.route === "savings") &&
     !result.some((t) => t.k === "account" && t.savingsAccount)
   ) {
@@ -504,7 +644,11 @@ export function reconcile(rs: Row[], s: Row) {
     return null;
   return (
     sum(
-      of(rs, "tx").filter((t) => t.date <= s.end),
+      of(rs, "tx").filter(
+        (t) =>
+          t.date <= s.end &&
+          !(t.account === s.account && t.pendingBatch === s.id),
+      ),
       (t) =>
         t.to === s.account && t.arrival > s.end
           ? 0
