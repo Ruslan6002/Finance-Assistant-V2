@@ -1,5 +1,9 @@
+import { rules, setLimits, preview, carFields, fuelFields } from "./limits.ts";
+import { defaults } from "./defaults.ts";
+import { reserveNames } from "./accounts.ts";
+import { fuelPlan, autoTarget } from "./vehicle.ts";
 import React, { useState } from "react";
-import { cash, check, of, row, type Row, add, dateOK } from "./domain.ts";
+import { cash, check, of, row, type Row, add } from "./domain.ts";
 import {
   accept,
   proposal,
@@ -7,7 +11,6 @@ import {
   primary,
   eligible,
   obligations,
-  forecast,
 } from "./assistant.ts";
 import { snapshot } from "./funds.ts";
 import { split } from "./planning.ts";
@@ -35,6 +38,7 @@ export function Assistant({
   const a = primary(rs),
     cards = of(rs, "account").filter(eligible),
     b = snapshot(rs, day);
+  const [expanded, expand] = useState(false);
   const [error, msg] = useState(""),
     [id, choose] = useState(""),
     [end, until] = useState(""),
@@ -157,13 +161,14 @@ export function Assistant({
         {tasks}
       </section>
     );
+  const prefs = rules(rs);
   const options = [
-    ["taxRate", "Резерв ИП, %", 10],
-    ["saveRate", "Накопления, %", 10],
-    ["required", "Обязательные удержания до расчёта накоплений, ₸", 0],
-    ["emergency", "Цель аварийного фонда, ₸", 2000000],
-    ["carShare", "Остаток в авто, %", 70],
-    ["savingShare", "Остаток в накопления, %", 20],
+    ["taxRate", "Резерв ИП, %"],
+    ["saveRate", "Накопления, %"],
+    ["required", "Обязательные удержания до расчёта накоплений, ₸"],
+    ["emergency", "Цель аварийного фонда, ₸"],
+    ["carShare", "Остаток в авто, %"],
+    ["savingShare", "Остаток в накопления, %"],
   ] as const;
   const selected = candidates.some((x) => x.id === id) ? id : recent?.id || "";
   let plan: ReturnType<typeof proposal> | undefined,
@@ -190,47 +195,18 @@ export function Assistant({
       <h2>Получена зарплата</h2>
       {a && <small>Основная карта · {a.name}</small>}
       {error && <p role="alert">{error}</p>}
-      <details>
-        <summary>Настройки распределения</summary>
+      <details id="limits" onToggle={(e) => expand(e.currentTarget.open)}>
+        <summary>Фонды и лимиты</summary>
         <form
-          key={a?.id}
+          key={JSON.stringify([a?.id, prefs, next, of(rs, "car")])}
           className="stack"
           onSubmit={(e) => {
             e.preventDefault();
             const data = new FormData(e.currentTarget);
             run(async () => {
-              const main = cards.find((x) => x.id === data.get("primary"));
-              check(main, "Выберите карту");
-              const patch: Partial<Row> = {};
-              for (const [k] of options) {
-                const n = cash(data.get(k));
-                const money = ["emergency", "required"].includes(k);
-                check(
-                  n >= 0 && (money || n <= 10000),
-                  "Проверьте проценты и суммы",
-                );
-                patch[k] = money ? n : n / 100;
-              }
-              check(
-                Number(patch.carShare) + Number(patch.savingShare) <= 100,
-                "Доли превышают 100%",
-              );
-              const date = String(data.get("until") || "");
-              if (date) check(dateOK(date) && date > day, "Проверьте дату");
-              await save(
-                rs.map((x) =>
-                  x.id === main.id
-                    ? { ...x, ...patch, primary: 1 }
-                    : x.k === "account"
-                      ? { ...x, primary: 0 }
-                      : x.id === period?.id && date
-                        ? { ...x, end: date }
-                        : x.k === "fund" && x.type === "Аварийный"
-                          ? { ...x, target: Number(patch.emergency) }
-                          : x,
-                ),
-                "Правила сохранены",
-              );
+              const rows = setLimits(rs, day, data);
+              preview(rows, day);
+              await save(rows, "Правила сохранены");
               reset();
             });
           }}
@@ -251,15 +227,14 @@ export function Assistant({
               <input type="date" name="until" defaultValue={String(next)} />
             </label>
           )}
-          {options.map(([k, label, v]) => (
+          {options.map(([k, label]) => (
             <label key={k}>
               {label}
               <input
                 inputMode="decimal"
                 name={k}
                 defaultValue={
-                  Number(a?.[k] ?? v) /
-                  (["emergency", "required"].includes(k) ? 100 : 1)
+                  prefs[k] / (["emergency", "required"].includes(k) ? 100 : 1)
                 }
               />
             </label>
@@ -268,8 +243,147 @@ export function Assistant({
             Остальное переходит на следующий период. Назначения меняются в
             «Настроить счета».
           </small>
+          {!of(rs, "car").length && (
+            <button type="button" onClick={() => open("car")}>
+              Добавить автомобиль для расчёта топлива и ТО
+            </button>
+          )}
+          {of(rs, "car").map((c) => {
+            const field = ([k, title]: string[]) => (
+              <label key={k}>
+                {title}
+                <input
+                  name={c.id + k}
+                  inputMode="decimal"
+                  defaultValue={
+                    Number(c[k] ?? (k === "wearPlan" ? defaults.wearPlan : 0)) /
+                      (["dailyKm", "interval", "estimateRate"].includes(k)
+                        ? 1
+                        : 100) || ""
+                  }
+                  placeholder="0"
+                />
+              </label>
+            );
+            const f = fuelPlan(
+              rs,
+              c,
+              day,
+              b.funds.find(
+                (x) => x.id === c.fund || (!c.fund && x.type === "Топливо"),
+              )?.amount || 0,
+            );
+            const target = autoTarget(c, b.tx);
+            return (
+              <div className="stack" key={c.id}>
+                <h3>{c.name} · Топливо</h3>
+                <label>
+                  Режим топлива
+                  <select
+                    name={c.id + "mode"}
+                    defaultValue={String(c.fuelMode || "auto")}
+                  >
+                    <option value="auto">Автоматический</option>
+                    <option value="manual">Ручной</option>
+                  </select>
+                </label>
+                {fuelFields.map(field)}
+                <small>
+                  В ручном режиме из лимита вычитаются покупки периода. В
+                  автоматическом он служит запасным ориентиром. Оставьте цену и
+                  пробег пустыми для расчёта по заправкам.
+                </small>
+                <p>
+                  {f.preliminary
+                    ? "Предварительный прогноз"
+                    : "По полным бакам"}{" "}
+                  · {f.basis} ·{" "}
+                  {f.forecast === null && !f.cost
+                    ? "нужны цена, расход, пробег и дата зарплаты"
+                    : fmt(f.forecast ?? f.cost)}
+                  <br />
+                  Расходы {fmt(f.actual)} · компенсация {fmt(f.compensation)} ·
+                  личная доплата {fmt(f.personal)}
+                </p>
+                {f.over && (
+                  <p role="alert">
+                    Превышение бюджета топлива. Пересмотрите лимит или плановый
+                    пробег.
+                  </p>
+                )}
+                <details>
+                  <summary>Автомобиль и обслуживание</summary>
+                  <div className="stack">
+                    <small>
+                      Цель включает масло по пробегу и перечисленные ниже
+                      плановые работы. Обнулите сумму работы, когда она больше
+                      не нужна.
+                    </small>
+                    {carFields.map(field)}
+                    <p>
+                      Масло {fmt(target.oil.target)} · другие работы{" "}
+                      {fmt(target.extras)} · общая цель {fmt(target.target)}
+                    </p>
+                  </div>
+                </details>
+              </div>
+            );
+          })}
           <button>Сохранить правила</button>
         </form>
+        {expanded &&
+          a &&
+          (() => {
+            const plan = preview(rs, day);
+            if (plan.ambiguous)
+              return (
+                <p>
+                  Несколько фондов одного вида. Выберите нужный фонд в Финансах.
+                </p>
+              );
+            return (
+              <div className="stack">
+                <h3>По сохранённым правилам</h3>
+                {plan.amounts.map((v, i) => (
+                  <small key={i}>
+                    {reserveNames[i]} · добавить {fmt(v)}
+                  </small>
+                ))}
+                <p>
+                  Сейчас свободно {fmt(plan.current)} · после пополнения{" "}
+                  {fmt(plan.free)}
+                  {plan.daily !== undefined && " · в день " + fmt(plan.daily)}
+                </p>
+                {plan.free < 0 ? (
+                  <p role="alert">
+                    Не хватает {fmt(-plan.free)}. Уменьшите цели или пополните
+                    фонды частично в Финансах.
+                  </p>
+                ) : (
+                  plan.total > 0 && (
+                    <button
+                      onClick={() =>
+                        run(async () => {
+                          if (
+                            await approve(
+                              "Зарезервировать " +
+                                fmt(plan.total) +
+                                " по сохранённым правилам?",
+                            )
+                          ) {
+                            await save(plan.next, "Резервы обновлены");
+                            reset();
+                          }
+                        })
+                      }
+                    >
+                      Пополнить фонды на {fmt(plan.total)}
+                    </button>
+                  )
+                )}
+              </div>
+            );
+          })()}
       </details>
       <details>
         <summary>Ввести вручную или загрузить Excel</summary>

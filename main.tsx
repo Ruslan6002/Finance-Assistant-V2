@@ -346,6 +346,16 @@ function App() {
     document.documentElement.className = dark ? "dark" : "";
     localStorage.theme = dark ? "dark" : "light";
   }, [dark]);
+  function showLimits() {
+    go(2);
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLDetailsElement>("#limits");
+      if (el) {
+        el.open = true;
+        el.scrollIntoView({ block: "start" });
+      }
+    });
+  }
   function go(i: number, f = "") {
     T(i);
     F(f);
@@ -608,6 +618,7 @@ function App() {
               c,
               day,
               now.funds.find((f) => f.id === c.fund)?.amount || 0,
+              String(r.end),
             ).topup,
         );
         r.fuelSeen = now.tx.map((t) => t.id).join(",");
@@ -1787,6 +1798,11 @@ function App() {
   const gaps = coverage(rs, at);
   const funds = b.funds.map((f) => {
     const r = find(f.id)!;
+    const c = cars.length === 1 ? cars[0] : null;
+    const goal =
+      c && f.type === "Топливо" && c.fuelMode
+        ? Math.max(0, fuelPlan(rs, c, at, 0).cost - (plan?.fuel || 0))
+        : Number(r.target || 0);
     return (
       <div key={r.id}>
         {line(
@@ -1800,17 +1816,16 @@ function App() {
         )}
         <small>
           {name(f.account) || primary(rs)?.name || "Общие средства"} · цель{" "}
-          {r.target ? fmt(+r.target) : "не задана"} · не хватает{" "}
-          {fmt(Math.max(0, Number(r.target || 0) - f.amount))}
+          {goal ? fmt(goal) : "не задана"} · не хватает{" "}
+          {fmt(Math.max(0, goal - f.amount))}
         </small>
-        {!!r.target && (
+        {!!goal && (
           <>
-            <progress value={Math.max(0, f.amount)} max={+r.target} />
+            <progress value={Math.max(0, f.amount)} max={goal} />
             <small>
-              Осталось {fmt(Math.max(0, +r.target - f.amount))} ·{" "}
+              Осталось {fmt(Math.max(0, goal - f.amount))} ·{" "}
               {r.monthly
-                ? Math.ceil(Math.max(0, +r.target - f.amount) / +r.monthly) +
-                  " мес."
+                ? Math.ceil(Math.max(0, goal - f.amount) / +r.monthly) + " мес."
                 : "без прогноза"}{" "}
               {r.end}
             </small>
@@ -3397,8 +3412,14 @@ function App() {
           </section>
         </div>
         {cars.map((c) => {
-          const balance = b.funds.find((t) => t.id === c.fund)?.amount || 0;
-          const { f, cost, topup } = fuelPlan(rs, c, day, balance),
+          const balance =
+            (b.funds.find(
+              (t) =>
+                t.id === c.fund ||
+                (!c.fund && cars.length === 1 && t.type === "Топливо"),
+            )?.amount || 0) + (cars.length === 1 ? plan?.fuel || 0 : 0);
+          const fuel = fuelPlan(rs, c, day, balance),
+            { f, cost, topup } = fuel,
             last = f.list.at(-1);
           const service = b.tx.filter((t) => t.type === "ТО" && t.car === c.id);
           const km = Math.max(
@@ -3418,33 +3439,47 @@ function App() {
               )}
               {metric("В интервалах", f.km + " км")}
               {metric("За километр", fmt(f.perKm))}
-              {metric("Куплено топлива", fmt(f.purchases))}
+              {metric("По чекам заправок", fmt(f.purchases))}
               {last &&
                 metric(
                   "Последняя · " + last.date,
                   fmt(-last.amount / +last.liters) + "/л",
                 )}
-              {metric("Фонд", fmt(balance))}
+              {metric("В резерве на топливо", fmt(balance))}
               {metric(
-                f.rate ? "Прогноз топлива" : "Предварительный план",
-                cost ? fmt(cost) : "Укажите план",
+                fuel.manual
+                  ? "Осталось по лимиту"
+                  : fuel.preliminary
+                    ? "Предварительный прогноз"
+                    : "Прогноз топлива",
+                cost || fuel.manual || fuel.n === 0
+                  ? fmt(cost)
+                  : "Недостаточно данных",
               )}
-              {!f.rate && last && (
+              {fuel.n !== null && (
                 <small>
-                  До второго полного бака · ориентир по норме 10 л/100 км и
-                  последней цене{" "}
-                  {+c.work || +c.personal
-                    ? fmt(
-                        Math.round(
-                          (((+c.work || 0) + (+c.personal || 0)) *
-                            (-last.amount / +last.liters)) /
-                            10,
-                        ),
-                      )
-                    : "после ввода пробега"}
+                  {fuel.basis} · до зарплаты {fuel.n} дн.{" "}
+                  {fuel.perDay > 0 && " · " + pretty(fuel.perDay) + " км/день"}{" "}
+                  {fuel.price > 0 && " · " + fmt(Math.round(fuel.price)) + "/л"}
                 </small>
               )}
-              {!!cost && metric("Личная доплата после фонда", fmt(topup))}
+              {metric("Расходы за период", fmt(fuel.actual))}
+              {metric("Компенсация получена", fmt(fuel.compensation))}
+              {metric("Личная доплата", fmt(fuel.personal))}
+              {metric("Пополнить фонд", fmt(topup))}
+              {!!fuel.recentCost && (
+                <small>
+                  За 30 дней · расходы {fmt(fuel.recentCost)} · компенсация{" "}
+                  {fmt(fuel.recentCompensation)} · лично{" "}
+                  {fmt(Math.max(0, fuel.recentCost - fuel.recentCompensation))}
+                </small>
+              )}
+              {fuel.over && (
+                <p role="alert">
+                  Превышение бюджета топлива. Проверьте лимит и пробег.
+                </p>
+              )}
+              <button onClick={showLimits}>Фонды и лимиты</button>
               {metric("Средняя цена литра", fmt(f.price))}
               {metric(
                 "Последний полный интервал",
@@ -3474,7 +3509,7 @@ function App() {
                       <>
                         <p>
                           Капитал авто {fmt(v.capital)} · до цели ТО{" "}
-                          {fmt(Math.max(0, v.oil.target - v.capital))}
+                          {fmt(Math.max(0, v.target - v.capital))}
                         </p>
                         <p>
                           Прогноз с заменами масла при постоянном пробеге и
@@ -3974,13 +4009,14 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.1.0-rc.2")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.1.0-rc.3")}
         <div className="columns preferences">
           <section>
             <h2>
               <Badge icon={Settings} />
               Приложение
             </h2>
+            <button onClick={showLimits}>Фонды и лимиты</button>
             <label>
               Иллюстрации разделов
               <select

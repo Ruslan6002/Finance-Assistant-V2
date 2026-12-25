@@ -595,3 +595,53 @@ test("salary plan, emergency draw and replenishment", async ({ page: p }) => {
       .last(),
   ).toHaveValue("5000");
 });
+
+test("Mobile fund limits persist without automatic money movement", async ({
+  page: p,
+}) => {
+  await p.goto("./");
+  const click = (name: string) =>
+    p.getByRole("button", { name, exact: true }).click();
+  await click("+ Создать счёт");
+  await p.locator("[name=name]").fill("Карта");
+  await p.keyboard.press("Enter");
+  await click("Доход");
+  await p.locator("[name=amount]").fill("50000");
+  await click("Сохранить");
+  await click("Автомобиль");
+  await click("+ Автомобиль");
+  await p.locator("dialog [name=name]").fill("Авто");
+  await click("Сохранить");
+  const show = async () => {
+    await click("Настройки");
+    await click("Фонды и лимиты");
+    await expect(p.locator("#limits[open]")).toBeVisible();
+  };
+  await show();
+  const section = p.locator("#limits");
+  await section.getByLabel("Режим топлива").selectOption("manual");
+  await section.getByLabel("Лимит на период").fill("5000");
+  await section.getByLabel("Цель аварийного").fill("1000");
+  await section.getByLabel("Накопления, %", { exact: false }).first().fill("0");
+  await section.getByText("Автомобиль и обслуживание").click();
+  await section.getByLabel("Интервал масла").fill("5000");
+  await section.getByLabel("Замена масла").fill("12000");
+  await click("Сохранить правила");
+  await expect(section.getByText("Топливо · добавить 5 000")).toBeVisible();
+  await expect(section.getByText("Сейчас свободно 50 000")).toBeVisible();
+  expect(
+    await p.evaluate(() => document.body.scrollWidth <= innerWidth),
+  ).toBeTruthy();
+  await p.reload();
+  await show();
+  await expect(section.getByLabel("Лимит на период")).toHaveValue("5000");
+  await expect(section.getByLabel("Режим топлива")).toHaveValue("manual");
+  await section
+    .getByRole("button", { name: "Пополнить фонды на 6 000" })
+    .click();
+  await click("Подтвердить");
+  await expect(section.getByText("Сейчас свободно 44 000")).toBeVisible();
+  await expect(
+    section.getByRole("button", { name: /Пополнить фонды/ }),
+  ).toHaveCount(0);
+});
