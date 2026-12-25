@@ -37,7 +37,11 @@ export function budget(rs: Row[], date: string, p: Row, price = 0) {
     observations = 0;
   for (const t of actual) {
     let cost = spent(t);
-    if (t.type === "Заправка" && p.fuelReserve && !baseline.has(t.id)) {
+    if (
+      (t.type === "Заправка" || (t.type === "Расход" && t.cat === "Топливо")) &&
+      p.fuelReserve &&
+      !baseline.has(t.id)
+    ) {
       const covered = Math.min(cost, fuel);
       fuel -= covered;
       cost -= covered;

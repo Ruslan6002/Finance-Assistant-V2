@@ -1,3 +1,4 @@
+import { services } from "./vehicle.ts";
 import { bankMoney } from "./formats.ts";
 import { types, validate } from "./ledger.ts";
 import { check, dateOK, cash, type Row } from "./domain.ts";
@@ -90,17 +91,7 @@ export const schema: Record<string, string> = {
   category: "name star",
 };
 export const opts: Record<string, string[]> = {
-  service: [
-    "ТО",
-    "Масло",
-    "Фильтры",
-    "Шины",
-    "Диагностика",
-    "Ремонт",
-    "Запчасти",
-    "Эвакуатор",
-    "Другое",
-  ],
+  service: ["ТО", "Масло", ...services.slice(1)],
   tx: types,
   rule: types,
   account: "Карта|Наличные|Депозит|ИП|Налоговый|Авто|Аварийный|Другой".split(
@@ -222,6 +213,27 @@ export function verify(rs: Row[]) {
       );
   }
   for (const r of rs) {
+    if (r.k === "car") {
+      for (const key of [
+        "carGoal",
+        "petrol",
+        "wearPlan",
+        ...services.map((k) => "service_" + k),
+      ])
+        if (r[key] !== undefined)
+          check(
+            Number.isSafeInteger(r[key]) && +r[key] >= 0,
+            "Проверьте стоимость и цели авто",
+          );
+      for (const key of ["dailyKm", "estimateRate"])
+        if (r[key] !== undefined)
+          check(+r[key] >= 0 && +r[key] <= 1e6, "Проверьте прогноз топлива");
+      if (r.fuelMode)
+        check(
+          ["auto", "manual"].includes(String(r.fuelMode)),
+          "Проверьте режим топлива",
+        );
+    }
     check(Object.hasOwn(titles, r.k), "Неизвестная запись");
     for (const key of (schema[r.k] || "").split(" ")) {
       const v = r[key];

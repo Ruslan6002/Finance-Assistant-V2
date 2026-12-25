@@ -1,9 +1,10 @@
+import { defaults } from "./defaults.ts";
 import { add, check, dateOK, of, pct, row, sum, type Row } from "./domain.ts";
 import { snapshot } from "./funds.ts";
 import { activate } from "./budget.ts";
 import { expand, outstanding } from "./calendar.ts";
 import { closePlan } from "./planning.ts";
-import { fuelPlan, oilPlan } from "./vehicle.ts";
+import { fuelPlan, autoTarget } from "./vehicle.ts";
 export const eligible = (a: Row) =>
   !a.archive &&
   !a.lock &&
@@ -65,19 +66,11 @@ export const names = [
   "Автомобиль",
   "Аварийный резерв",
 ];
-export function forecast(rs: Row[], day: string) {
+export function forecast(rs: Row[], day: string, end?: string) {
   const c = of(rs, "car")[0];
   if (!c) return null;
   const b = snapshot(rs, day);
-  const km = Math.max(
-    +c.km || 0,
-    ...b.tx.filter((t) => t.car === c.id).map((t) => +t.km || 0),
-  );
-  const oil = oilPlan(
-    c,
-    b.tx.filter((t) => t.car === c.id && t.type === "ТО"),
-    km,
-  );
+  const { oil, target } = autoTarget(c, b.tx);
   const capital = sum(
     b.funds.filter((f) => ["Авто", "Обслуживание"].includes(String(f.type))),
   );
@@ -86,12 +79,17 @@ export function forecast(rs: Row[], day: string) {
     rs,
     c,
     day,
-    b.funds.find((f) => f.id === c.fund)?.amount || 0,
+    b.funds.find((f) => f.id === c.fund || (!c.fund && f.type === "Топливо"))
+      ?.amount || 0,
+    end,
   );
   const wear =
-    +c.work > 0 && +c.work <= 2000 ? Number(c.wearPlan ?? 2600000) : null;
+    +c.work > 0 && +c.work <= 2000
+      ? Number(c.wearPlan ?? defaults.wearPlan)
+      : null;
   return {
     oil,
+    target,
     capital,
     fuel,
     growth: [3, 6, 12].map((n) =>
@@ -119,14 +117,15 @@ export function proposal(rs: Row[], day: string, end: string, id: string) {
   );
   const list = schedule(rs, day, end);
   const b = snapshot(list, day);
-  const car = forecast(list, day);
+  const car = forecast(list, day, end);
   const parts = b.tx.filter((x) => x.partOf === id);
   const emergency = Number(
     a.emergency ??
-      (of(rs, "fund").find((f) => f.type === "Аварийный")?.target || 2000000),
+      of(rs, "fund").find((f) => f.type === "Аварийный")?.target ??
+      defaults.emergency,
   );
-  const rate = Number(a.taxRate ?? 10),
-    save = Number(a.saveRate ?? 10);
+  const rate = Number(a.taxRate ?? defaults.taxRate),
+    save = Number(a.saveRate ?? defaults.saveRate);
   const tax =
     t.type === "Доход ИП" ? pct(Number(t.original || t.amount), rate) : 0;
   const savings = pct(
@@ -136,10 +135,9 @@ export function proposal(rs: Row[], day: string, end: string, id: string) {
   const targets = [
     tax,
     savings,
-    Math.max(
-      car?.fuel.cost || 0,
-      sum(parts.filter((x) => x.type === "Топливо +")),
-    ),
+    car && (car.fuel.manual || car.fuel.cost || car.fuel.forecast !== null)
+      ? car.fuel.cost
+      : sum(parts.filter((x) => x.type === "Топливо +")),
     sum(parts.filter((x) => x.type === "Амортизация +")),
     emergency,
   ];
@@ -177,7 +175,7 @@ export function proposal(rs: Row[], day: string, end: string, id: string) {
       name: f?.name || names[i],
     };
   });
-  const oilGap = Math.max(0, (car?.oil.target || 0) - (car?.capital || 0));
+  const oilGap = Math.max(0, (car?.target || 0) - (car?.capital || 0));
 
   const old = of(rs, "period").find((x) => !x.closed);
   check(
@@ -194,8 +192,8 @@ export function proposal(rs: Row[], day: string, end: string, id: string) {
       .includes(id)
       ? Math.max(0, b.free - own - funds[4].topup)
       : 0;
-  const carShare = pct(carry, Number(a.carShare ?? 70)),
-    savingShare = pct(carry, Number(a.savingShare ?? 20));
+  const carShare = pct(carry, Number(a.carShare ?? defaults.carShare)),
+    savingShare = pct(carry, Number(a.savingShare ?? defaults.savingShare));
   funds[3].topup = Math.max(oilGap, funds[3].topup + carShare);
   funds[1].topup += savingShare;
   return { a, t, list, b, old, funds, save, carry, carShare, savingShare };
@@ -280,7 +278,7 @@ export function accept(
     if (i === 4)
       rows = rows.map((x) =>
         x.id === f!.id
-          ? { ...x, target: a.emergency ?? (x.target || 2000000) }
+          ? { ...x, target: a.emergency ?? x.target ?? defaults.emergency }
           : x,
       );
     if (i === 3 && of(rows, "car").length === 1)

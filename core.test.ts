@@ -1510,3 +1510,165 @@ test("statement reconciliation preserves manual fields and automatically funds n
     [2, 1800, 1000],
   );
 });
+
+import { preview as limitPreview, setLimits } from "./limits.ts";
+import { autoTarget } from "./vehicle.ts";
+test("Fuel horizon, last price, mileage override and carried reserve", () => {
+  const d = card.date,
+    c = row("car"),
+    p = row("period", { end: add(d, 5) });
+  const fill = (date: string, km: number, liters: number, value: number) =>
+    tx("Заправка", -value, { date, car: c.id, km, liters, full: 1 });
+  const rows = [c, p, fill(add(d, -10), 100, 10, 800), fill(d, 600, 50, 5000)];
+  const z = fuelPlan(rows, c, d, 40000);
+  assert.deepEqual(
+    [z.f.rate, z.perDay, z.price, z.cost, z.topup, z.preliminary],
+    [10, 50, 10000, 250000, 210000, false],
+  );
+  assert.equal(fuelPlan(rows, { ...c, petrol: 12000 }, d, 0).cost, 300000);
+  assert.equal(fuelPlan(rows, { ...c, dailyKm: 60 }, d, 0).cost, 300000);
+  assert.equal(fuelPlan(rows, c, d, 0, add(d, 2)).cost, 100000);
+  assert.equal(fuelPlan(rows, c, d, 300000).topup, 0);
+});
+test("Imported fuel adjusts manual cap and provisional pace without physical data", () => {
+  const c = row("car", { plan: 70000, fuelMode: "manual" }),
+    d = card.date;
+  const rows = [
+    card,
+    c,
+    row("period", { date: add(d, -2), end: add(d, 4) }),
+    tx("Расход", -600, { cat: "Топливо", batch: "s" }),
+    tx("Топливо +", 200),
+  ];
+  const z = fuelPlan(rows, c, d, 5000);
+  assert.deepEqual(
+    [
+      z.actual,
+      z.compensation,
+      z.personal,
+      z.cost,
+      z.topup,
+      z.f.rate,
+      z.f.list.length,
+    ],
+    [60000, 20000, 40000, 10000, 5000, null, 0],
+  );
+  assert.equal(fuelPlan(rows, { ...c, plan: 50000 }, d, 0).over, true);
+  const v = fuelPlan(rows, { ...c, plan: 0, fuelMode: "auto" }, d, 0);
+  assert.deepEqual(
+    [v.cost, v.preliminary, v.price, v.perDay],
+    [80000, true, 0, 0],
+  );
+  const p = rows[2];
+  assert.equal(budget(rows, d, { ...p, fuelReserve: 70000 }).fuel, 10000);
+});
+test("Service costs share capital, without reserving oil twice", () => {
+  const c = row("car", {
+    interval: 4000,
+    km: 3000,
+    oil: 1000,
+    oilCost: 200000,
+    service_Шины: 30000,
+  });
+  assert.equal(autoTarget(c, []).target, 130000);
+  assert.equal(autoTarget({ ...c, oilCost: 300000 }, []).target, 180000);
+  assert.equal(autoTarget({ ...c, interval: 8000 }, []).target, 80000);
+  assert.equal(
+    autoTarget({ ...c, km: 5000, carGoal: 300000 }, []).target,
+    300000,
+  );
+  const f = row("fund", { type: "Обслуживание" });
+  const rows = [
+    card,
+    c,
+    f,
+    row("allocation", { amount: 110000, fund: f.id }),
+    tx("Начальный", 3000),
+  ];
+  const plan = limitPreview(rows, card.date);
+  assert.equal(plan.total, 20000);
+  assert.equal(limitPreview(plan.next, card.date).total, 0);
+});
+test("Limits are reversible settings until confirmed and survive JSON roundtrip", async () => {
+  const d = card.date,
+    c = row("car", {
+      name: "Car",
+      interval: 5000,
+      nextService: 15000,
+      km: 12000,
+    }),
+    p = row("period", { end: add(d, 10), rate: 10, seen: "" });
+  const rows = [card, c, p, tx("Начальный", 10000)];
+  const form = new FormData();
+  for (const [k, v] of Object.entries({
+    primary: card.id,
+    emergency: 2000,
+    taxRate: 5,
+    saveRate: 10,
+    carShare: 60,
+    savingShare: 30,
+  }))
+    form.set(k, String(v));
+  for (const [k, v] of Object.entries({
+    mode: "manual",
+    plan: 1000,
+    oilCost: 2000,
+    interval: 4000,
+    petrol: 230.05,
+    dailyKm: 65,
+    estimateRate: 12,
+    service_Шины: 200,
+  }))
+    form.set(c.id + k, String(v));
+  const changed = setLimits(rows, d, form);
+  assert.deepEqual(of(rows, "tx"), of(changed, "tx"));
+  assert.equal(of(changed, "car")[0].nextService, 14000);
+  const plan = limitPreview(changed, d);
+  assert.deepEqual(
+    [plan.current, plan.total, plan.free, plan.daily],
+    [1000000, 420000, 580000, 58000],
+  );
+  assert.equal(snapshot(changed, d).free, 1000000);
+  assert.equal(snapshot(plan.next, d).free, 580000);
+  assert.equal(limitPreview(plan.next, d).total, 0);
+  const state = { ...empty(), rows: changed };
+  assert.deepEqual((await restore(await pack(state))).rows, changed);
+  form.set("savingShare", "41");
+  assert.throws(() => setLimits(rows, d, form));
+});
+test("Previous compensation must not trigger another car allocation", () => {
+  const date = add(card.date, -1),
+    t = tx("Доход", 100, { date });
+  const rows = [
+    card,
+    t,
+    tx("Амортизация +", 300, { date, partOf: t.id }),
+    row("statement", { date, payroll: t.id }),
+    row("period", { end: add(card.date, 10) }),
+  ];
+  assert.equal(limitPreview(rows, card.date).amounts[2], 0);
+});
+test("Rolling statement costs feed a provisional estimate, never physical measurements", () => {
+  const c = row("car"),
+    d = card.date,
+    p = row("period", { end: add(d, 15) });
+  const rows = [
+    card,
+    c,
+    p,
+    tx("Начальный", 5000, { date: add(d, -34) }),
+    tx("Расход", -1200, { cat: "Топливо", date: add(d, -4) }),
+  ];
+  const a = fuelPlan(rows, c, d, 20000);
+  assert.deepEqual(
+    [a.actual, a.recentCost, a.topup, a.f.rate, a.preliminary],
+    [0, 120000, 40000, null, true],
+  );
+  const b = fuelPlan(
+    [...rows, tx("Расход", -200, { cat: "Топливо", batch: "bank" })],
+    c,
+    d,
+    0,
+  );
+  assert.deepEqual([b.actual, b.cost, b.f.list.length], [20000, 70000, 0]);
+});
