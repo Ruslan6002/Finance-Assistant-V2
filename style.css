@@ -1123,3 +1123,13 @@ nav button[aria-current] svg {
     height: 38px;
   }
 }
+aside:has(p) {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px;
+}
+aside > p {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

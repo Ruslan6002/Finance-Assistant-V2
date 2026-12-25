@@ -1,3 +1,4 @@
+import { defaultPairs, finish } from "./sync.ts";
 import { Assistant } from "./Helper.tsx";
 import { primary, source, forecast, coverage } from "./assistant.ts";
 import { PayrollView } from "./payrollView.tsx";
@@ -285,6 +286,7 @@ function App() {
     [chosen, choose] = use<string[]>([]),
     [sheets, I] = use<Sheet[]>([]),
     [version, V] = use<ServiceWorkerRegistration>(),
+    [receipt, showReceipt] = use(""),
     [notice, U] = use(""),
     [selected, Z] = use<string[]>([]);
   const rs = state.rows,
@@ -495,6 +497,27 @@ function App() {
             : String(v).trim();
       const exists = find(r.id);
       if (r.k === "tx") {
+        if (exists?.batch && exists.k === "tx") {
+          check(
+            r.account === exists.account,
+            "Счёт банковской записи нельзя изменить",
+          );
+          check(
+            !exists.to || (r.to === exists.to && r.type === "Перевод"),
+            "Сначала отмените связь перевода",
+          );
+          if (r.type === "Перевод" && !exists.to) {
+            await save(
+              replace({
+                ...exists,
+                type: "Неясно",
+                route: exists.route || "transfer",
+              }),
+              "Ожидает вторую сторону перевода",
+            );
+            return;
+          }
+        }
         if (exists?.raw)
           check(
             Math.abs(exists.amount) === Math.abs(r.amount) &&
@@ -1197,15 +1220,26 @@ function App() {
           continue;
         const same = (t: Row) =>
           s.accountKey ? keys(t).includes(s.accountKey) : t.name === s.name;
+        const cardAccounts =
+          s.gold && s.card && !s.accountKey
+            ? accounts.filter((a) =>
+                rs.some(
+                  (t) =>
+                    t.k === "tx" && t.card === s.card && t.account === a.id,
+                ),
+              )
+            : [];
         s.account =
-          (report
-            ? cars.length === 1
-              ? cars[0]
-              : undefined
-            : s.identified && accounts.filter(same).length === 1
-              ? accounts.find(same)
-              : undefined
-          )?.id || "";
+          cardAccounts.length === 1
+            ? cardAccounts[0].id
+            : (report
+                ? cars.length === 1
+                  ? cars[0]
+                  : undefined
+                : s.identified && accounts.filter(same).length === 1
+                  ? accounts.find(same)
+                  : undefined
+              )?.id || "";
         if (!report && !s.account && s.identified && s.name) {
           const prior = a.find((t) =>
             s.accountKey ? t.accountKey === s.accountKey : t.name === s.name,
@@ -1247,6 +1281,10 @@ function App() {
         ? " · подтвердить комиссию " + fmt(-u.amount - v.amount)
         : "";
   function importer() {
+    let skipped = 0,
+      matched = 0;
+    let selections: string[] = [];
+
     let data = rs,
       ok = true;
     // Evaluate each preview before checking whether the import can be submitted.
@@ -1281,6 +1319,19 @@ function App() {
           function results() {
             try {
               const p = preview(s, data);
+              skipped += p.matches.filter((x) => x.duplicate).length;
+              matched += p.matches.filter(
+                (x) => x.choice && x.choice !== "add" && x.choice !== "skip",
+              ).length;
+              if (
+                !s.account &&
+                s.gold &&
+                !s.accountKey &&
+                options.some((x) => /kaspi gold/i.test(x.name))
+              )
+                throw Error(
+                  "Нет номера счёта. Выберите существующий Kaspi Gold.",
+                );
               if (!s.account && suggested)
                 throw Error(
                   "Такой счёт уже есть. Выберите его или измените название.",
@@ -1347,42 +1398,47 @@ function App() {
                     </b>
                   )}
                   {typeof next !== "string" && (
-                    <small>
-                      {data.find((t) => t.id === s.hash)?.rebased} После правил
-                      ·{" "}
-                      {data
-                        .filter((t) => t.batch === s.hash && t.k === "tx")
-                        .map((t) => t.type + " " + (t.cat || ""))
-                        .join(" · ")}
-                    </small>
+                    <details>
+                      <summary>Категории новых операций</summary>
+                      <small>
+                        {data.find((t) => t.id === s.hash)?.rebased} После
+                        правил ·{" "}
+                        {data
+                          .filter((t) => t.batch === s.hash && t.k === "tx")
+                          .map((t) => t.type + " " + (t.cat || ""))
+                          .join(" · ")}
+                      </small>
+                    </details>
                   )}
                   {typeof next === "string" && <p>{next}</p>}
-                  {p.matches.map(({ r, candidates, choice }) => (
-                    <div key={r.id}>
-                      <small>
-                        {r.date} · {r.name}{" "}
-                        {s.report ? r.km + " км" : fmt(r.amount)} {r.party}
-                      </small>
-                      <select
-                        aria-label="Действие"
-                        value={choice}
-                        onChange={(e) =>
-                          patch({
-                            choices: { ...s.choices, [r.id]: e.target.value },
-                          })
-                        }
-                      >
-                        <option value="">Уточнить совпадение</option>
-                        <option value="add">Добавить</option>
-                        <option value="skip">Пропустить</option>
-                        {candidates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            Связать · {t.type} {t.name} {t.time}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                  {p.matches
+                    .filter((m) => !m.duplicate)
+                    .map(({ r, candidates, choice }) => (
+                      <div key={r.id}>
+                        <small>
+                          {r.date} · {r.name}{" "}
+                          {s.report ? r.km + " км" : fmt(r.amount)} {r.party}
+                        </small>
+                        <select
+                          aria-label="Действие"
+                          value={choice}
+                          onChange={(e) =>
+                            patch({
+                              choices: { ...s.choices, [r.id]: e.target.value },
+                            })
+                          }
+                        >
+                          <option value="">Уточнить совпадение</option>
+                          <option value="add">Добавить</option>
+                          <option value="skip">Пропустить</option>
+                          {candidates.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              Связать · {t.type} {t.name} {t.time}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
                 </>
               );
             } catch (e) {
@@ -1398,6 +1454,10 @@ function App() {
                 <SheetIcon size={18} /> Счёт {i + 1} · {s.name}
               </h3>
               <select
+                disabled={
+                  !!s.accountKey &&
+                  options.some((x) => keys(x).includes(s.accountKey))
+                }
                 aria-label="Назначение"
                 value={s.account}
                 onChange={(e) =>
@@ -1484,30 +1544,29 @@ function App() {
           );
         })}
         {ok &&
-          pairs(data)
-            .filter(([u, v]) => !find(u.id) || !find(v.id))
-            .map(([u, v]) => {
-              const id = u.id + ":" + v.id;
-              return (
-                <label key={id}>
-                  <input
-                    type="checkbox"
-                    checked={chosen.includes(id)}
-                    onChange={(e) =>
-                      choose(
-                        e.target.checked
-                          ? [...chosen, id]
-                          : chosen.filter((k) => k !== id),
-                      )
-                    }
-                  />
-                  Связать перевод · {u.date}{" "}
-                  {data.find((t) => t.id === u.account)?.name} → {v.date}{" "}
-                  {data.find((t) => t.id === v.account)?.name} · {fmt(v.amount)}
-                  {feeText(u, v)}
-                </label>
-              );
-            })}
+          defaultPairs(data, rs).map(({ a: u, b: v, id, auto }) => {
+            const checked = auto ? !chosen.includes(id) : chosen.includes(id);
+            if (checked) selections.push(id);
+            return (
+              <label key={id}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() =>
+                    choose(
+                      chosen.includes(id)
+                        ? chosen.filter((k) => k !== id)
+                        : [...chosen, id],
+                    )
+                  }
+                />
+                Связать перевод · {u.date}{" "}
+                {data.find((t) => t.id === u.account)?.name} → {v.date}{" "}
+                {data.find((t) => t.id === v.account)?.name} · {fmt(v.amount)}
+                {feeText(u, v)}
+              </label>
+            );
+          })}
         <p>
           Проверьте знаки, даты и остатки. Уточните владельцев поступлений.
           Подтверждённые чужие деньги не входят в свободные деньги. Начальный
@@ -1529,25 +1588,44 @@ function App() {
                     s.k === "statement" &&
                     s.account &&
                     !find(s.id) &&
-                    (s.diff !== 0 || reconcile(data, s) !== 0),
+                    (!!s.diff || reconcile(data, s) !== 0),
                 ) &&
                 !(await approve(
                   "Есть расхождения или неполная сверка. Всё равно внести записи?",
                 ))
               )
                 return;
-              let list = data;
-              for (const id of chosen) {
-                const match = pairs(list).find(
-                  ([t, u]) => t.id + ":" + u.id === id,
-                );
-                if (!match)
-                  return notify(
-                    "Проверьте связи. Одна операция участвует в нескольких переводах.",
+              try {
+                const result = finish(rs, data, selections, day);
+                if (await save(result.list, "Импорт завершён")) {
+                  const gap = result.diffs.filter((x) => x !== 0);
+                  showReceipt(
+                    [
+                      "Добавлено в журнал: " + result.added,
+                      "Дубли: " +
+                        skipped +
+                        " · сверено вручную внесённых: " +
+                        matched,
+                      "Переводы: " +
+                        result.transfers +
+                        " · требуют сверки: " +
+                        result.waiting,
+                      "Доходы: " +
+                        fmt(result.earned) +
+                        " · расходы: " +
+                        fmt(result.expenses),
+                      "Расхождения: " +
+                        (gap.length
+                          ? gap
+                              .map((x) => (x === null ? "нет остатка" : fmt(x)))
+                              .join(", ")
+                          : "нет"),
+                    ].join(" · "),
                   );
-                list = link(list, match[0], match[1]);
+                }
+              } catch (e) {
+                error(e);
               }
-              save(list, "Импорт завершён");
             }}
           >
             <Check size={18} />
@@ -2010,8 +2088,7 @@ function App() {
               <strong>
                 {
                   get("statement").filter(
-                    (s) =>
-                      s.account && (s.diff !== 0 || reconcile(rs, s) !== 0),
+                    (s) => s.account && (!!s.diff || reconcile(rs, s) !== 0),
                   ).length
                 }
               </strong>
@@ -2257,6 +2334,11 @@ function App() {
                 .map((t) => (
                   <section key={t.id}>
                     {line(t, fmt(t.amount), t.date + " · " + name(t.account))}
+                    {t.route && t.route !== "cash" && (
+                      <small>
+                        Возможный перевод · вторая сторона не подтверждена
+                      </small>
+                    )}
                     {(t.amount < 0
                       ? ["Расход", "Расход ИП", "Комиссия", "Налог", "Перевод"]
                       : [
@@ -2273,6 +2355,13 @@ function App() {
                       <button
                         key={type}
                         onClick={() => {
+                          if (type === "Перевод" && t.batch) {
+                            save(
+                              replace({ ...t, route: t.route || "transfer" }),
+                              "Ожидает вторую сторону перевода",
+                            );
+                            return;
+                          }
                           if (type === "Перевод") {
                             const source = accounts.find(
                               (a) => !a.archive && a.id !== t.account,
@@ -3885,7 +3974,7 @@ function App() {
   function settings() {
     return (
       <>
-        {scene("Finance Assistant", "Баланс", "Версия 1.1.0-rc.1")}
+        {scene("Finance Assistant", "Баланс", "Версия 1.1.0-rc.2")}
         <div className="columns preferences">
           <section>
             <h2>
@@ -4148,6 +4237,9 @@ function App() {
         {notice && notice !== "Офлайн готов" && (
           <aside role="status">
             {notice}{" "}
+            {notice === "Импорт завершён" && receipt && !privacy && (
+              <p>{receipt}</p>
+            )}
             {["Импорт завершён", "Зарплата сверена"].includes(notice) &&
               !!accounts.length && (
                 <button onClick={() => showSetup(true)}>
